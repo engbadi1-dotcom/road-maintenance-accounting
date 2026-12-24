@@ -1068,9 +1068,20 @@
     });
     root.querySelectorAll('[data-in-pr]').forEach(inp => inp.onchange = () => {
       const cid = Number(inp.dataset.inPr), val = Number(inp.value || 0);
-      db.productions = db.productions.filter(x => !(x.periodId === singleP.id && x.centerId === cid));
-      if (val !== 0) db.productions.unshift({ id: db.nextId++, periodId: singleP.id, centerId: cid, amount: val, qty: 0, unit: 'م²', date: today(), time: nowTime(), desc: 'إنتاج شهري مباشر', user: ui.user.name });
-      saveDb(); toast('تم حفظ الإنتاج الشهري'); renderApp();
+      const replaced = upsertProduction(db, {
+        periodId: singleP.id,
+        centerId: cid,
+        amount: val,
+        qty: 0,
+        unit: 'ر.ي',
+        date: today(),
+        time: nowTime(),
+        desc: `إنتاج إلى تاريخ ${today()} — تعديل مباشر في الجدول`,
+        user: ui.user.name
+      });
+      saveDb();
+      toast(replaced > 0 ? `تم إلغاء الإنتاج السابق (${fmt(replaced)}) وحفظ الإنتاج الجديد` : 'تم حفظ الإنتاج الشهري');
+      renderApp();
     });
 
     const rs = document.getElementById('recon-save');
