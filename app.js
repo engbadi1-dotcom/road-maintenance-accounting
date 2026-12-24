@@ -70,6 +70,74 @@
     });
   }
 
+  function upsertProduction(targetDb, { periodId, centerId, amount, qty = 0, unit = 'م²', date, time, desc, user, silent = false }) {
+    const prev = targetDb.productions.filter(x => x.periodId === periodId && x.centerId === centerId);
+    const prevSum = prev.reduce((s, x) => s + Number(x.amount || 0), 0);
+    // Cancel/delete any previous production for the same center & same month before saving the new cumulative production
+    targetDb.productions = targetDb.productions.filter(x => !(x.periodId === periodId && x.centerId === centerId));
+    if (Number(amount) !== 0) {
+      targetDb.productions.unshift({
+        id: targetDb.nextId++,
+        periodId,
+        centerId,
+        amount: Number(amount),
+        qty: Number(qty || 0),
+        unit: unit || 'م²',
+        date: date || today(),
+        time: time || nowTime(),
+        desc: desc || `الإنتاج إلى تاريخ ${date || today()}`,
+        user: user || (ui.user ? ui.user.name : 'مدير النظام العام')
+      });
+    }
+    if (!silent) {
+      const cName = targetDb.centers.find(c => c.id === centerId)?.name || `#${centerId}`;
+      const pLbl = targetDb.periods.find(p => p.id === periodId)?.label || '';
+      const msg = prev.length > 0
+        ? `استبدال إنتاج ${cName} (${pLbl}): إلغاء السابق (${fmt(prevSum)}) وحفظ الجديد إلى تاريخ ${date || today()} (${fmt(amount)} ر.ي)`
+        : `تسجيل إنتاج ${cName} (${pLbl}) إلى تاريخ ${date || today()} بمبلغ ${fmt(amount)} ر.ي`;
+      targetDb.audit.unshift({ time: nowStamp(), user: user || (ui.user ? ui.user.name : 'النظام'), action: msg });
+      if (targetDb.audit.length > 150) targetDb.audit.length = 150;
+    }
+    return prev.length > 0;
+  }
+
+  function injectSeedProductions(targetDb, seedProds) {
+    if (!Array.isArray(seedProds) || !seedProds.length) return false;
+    let changed = false;
+    for (const batch of seedProds) {
+      const p = targetDb.periods.find(x => x.year === batch.year && x.month === batch.month);
+      if (!p) continue;
+      // Only seed/upgrade if this exact asOfDate batch hasn't been applied yet
+      const tag = `prod_${batch.year}_${batch.month}_${batch.asOfDate}`;
+      if (targetDb.appliedProdBatches && targetDb.appliedProdBatches.includes(tag)) continue;
+      for (const item of batch.items) {
+        const center = targetDb.centers.find(c => c.name === item.centerName) || targetDb.centers.find(c => String(c.code) === String(item.code));
+        if (!center) continue;
+        upsertProduction(targetDb, {
+          periodId: p.id,
+          centerId: center.id,
+          amount: item.total,
+          qty: 0,
+          unit: 'ر.ي',
+          date: batch.asOfDate,
+          time: '12:00',
+          desc: item.desc,
+          user: 'مدير النظام العام',
+          silent: true
+        });
+      }
+      targetDb.appliedProdBatches = targetDb.appliedProdBatches || [];
+      targetDb.appliedProdBatches.push(tag);
+      targetDb.audit.unshift({
+        time: nowStamp(),
+        user: 'النظام',
+        action: `تفريغ كشف الإنتاج إلى تاريخ ${batch.asOfDate} لشهر ${p.label} (${fmt(batch.grandTotal)} ر.ي — ${batch.items.length} مركزاً، مع إلغاء أي إنتاج سابق لنفس الشهر)`
+      });
+      changed = true;
+    }
+    return changed;
+  }
+
   function createInitialDb() {
     const selfKeys = ['مأرب', 'سيئون', 'المهرة', 'المكلا', 'لحج', 'شبوة'];
     const baseRows = SEED_PERIODS[0].rows;
@@ -89,20 +157,23 @@
       categories: JSON.parse(JSON.stringify(DEFAULT_CATEGORIES)),
       transactions: [],
       productions: [],
+      appliedProdBatches: [],
       users: [
         { id: 1, username: 'admin', name: 'مدير النظام العام', role: 'admin', passHash: simpleHash('Admin@2026'), active: true, phone: '' },
         { id: 2, username: 'accountant', name: 'المحاسب الرئيسي', role: 'accountant', passHash: simpleHash('Acc@2026'), active: true, phone: '' },
         { id: 3, username: 'director', name: 'متخذ القرار (الإدارة العليا)', role: 'viewer', passHash: simpleHash('Dir@2026'), active: true, phone: '' },
       ],
-      audit: [{ time: nowStamp(), user: 'النظام', action: 'تهيئة النظام وتفريغ كشفي نوفمبر 2026 (456,758,335 ر.ي) وديسمبر 2026 (408,506,901 ر.ي) بدقة 100%' }]
+      audit: [{ time: nowStamp(), user: 'النظام', action: 'تهيئة النظام وتفريغ الربع الرابع 2026 (أكتوبر • نوفمبر • ديسمبر) وكشف الإنتاج إلى 24-12-2026 بدقة 100%' }]
     };
     for (const sp of SEED_PERIODS) injectSeedPeriod(fresh, sp);
+    if (window.RM_SEED && window.RM_SEED.SEED_PRODUCTIONS) {
+      injectSeedProductions(fresh, window.RM_SEED.SEED_PRODUCTIONS);
+    }
     return fresh;
   }
 
   function migrateDb(targetDb) {
     let changed = false;
-    // Ensure new categories from DEFAULT_CATEGORIES exist (e.g. عهد إضافية & مبالغ محتجزة)
     for (const cat of DEFAULT_CATEGORIES) {
       if (!targetDb.categories.some(c => c.key === cat.key)) {
         const insertAt = Math.min(cat.id - 1, targetDb.categories.length);
@@ -110,13 +181,15 @@
         changed = true;
       }
     }
-    // Ensure all SEED_PERIODS (including November 2026) are loaded
     for (const sp of SEED_PERIODS) {
       if (!targetDb.periods.some(p => p.year === sp.year && p.month === sp.month)) {
         injectSeedPeriod(targetDb, sp);
         targetDb.audit.unshift({ time: nowStamp(), user: 'النظام', action: `تفريغ بيانات كشف ${sp.label} بدقة 100%` });
         changed = true;
       }
+    }
+    if (window.RM_SEED && window.RM_SEED.SEED_PRODUCTIONS) {
+      if (injectSeedProductions(targetDb, window.RM_SEED.SEED_PRODUCTIONS)) changed = true;
     }
     return changed;
   }
@@ -125,15 +198,11 @@
   function loadLocalDb() {
     try {
       const raw = localStorage.getItem(STORE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.centers && parsed.periods) return parsed;
-      }
+      if (raw) { const p = JSON.parse(raw); if (p && p.centers && p.periods) return p; }
     } catch {}
     return null;
   }
   db = loadLocalDb();
-
   function saveDb() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch {}
   }
@@ -557,27 +626,31 @@
     const sum = list.reduce((s, r) => s + Number(r.amount || 0), 0);
 
     openSheet(`الإنتاج الشهري • ${center.name}`, `
-      <div class="flex-between" style="padding:10px 12px;border-radius:12px;background:var(--gold-soft);margin-bottom:12px;">
-        <span style="font-weight:700;">إجمالي الإنتاج المسجل</span>
+      <div class="flex-between" style="padding:10px 12px;border-radius:12px;background:var(--gold-soft);margin-bottom:10px;">
+        <div>
+          <div style="font-weight:700;">الإنتاج الشهري إلى تاريخه</div>
+          ${list[0] ? `<div class="text-muted num" style="font-size:11px;">حتى تاريخ: ${esc(list[0].date)}</div>` : ''}
+        </div>
         <strong class="num text-gold" style="font-size:16px;">${fmt(sum)} ر.ي</strong>
       </div>
       ${activePeriods.length === 1 && can('write') ? `
         <form id="sh-add-pr" style="padding:12px;border-radius:14px;background:var(--surface-2);border:1px solid var(--border);margin-bottom:14px;">
+          <div class="badge b-warning" style="margin-bottom:8px;white-space:normal;line-height:1.4;">تنبيه: حفظ إنتاج جديد لنفس الشهر يُلغي الإنتاج السابق تلقائياً ويعتمد الجديد إلى تاريخه</div>
           <div class="grid-2">
-            <div class="field"><label>قيمة الإنتاج (ر.ي)</label><input id="sp-amt" type="number" step="any" class="input" required placeholder="مثال: 25000000" /></div>
-            <div class="field"><label>الكمية والوحدة</label><div class="flex-gap"><input id="sp-qty" type="number" class="input" value="0" style="width:80px;"/><select id="sp-unit" class="select" style="flex:1;"><option>م²</option><option>م³</option><option>طن</option><option>كم</option></select></div></div>
+            <div class="field"><label>قيمة الإنتاج إلى تاريخه (ر.ي)</label><input id="sp-amt" type="number" step="any" class="input" required value="${sum || ''}" placeholder="مثال: 50000000" /></div>
+            <div class="field"><label>الكمية والوحدة</label><div class="flex-gap"><input id="sp-qty" type="number" class="input" value="0" style="width:80px;"/><select id="sp-unit" class="select" style="flex:1;"><option>ر.ي</option><option>م²</option><option>م³</option><option>طن</option><option>كم</option></select></div></div>
           </div>
           <div class="grid-2">
-            <div class="field"><label>التاريخ</label><input id="sp-date" type="date" class="input" value="${today()}" /></div>
+            <div class="field"><label>الإنتاج إلى تاريخ</label><input id="sp-date" type="date" class="input" value="${today()}" required /></div>
             <div class="field"><label>الوقت</label><input id="sp-time" type="time" class="input" value="${nowTime()}" /></div>
           </div>
-          <div class="field"><label>وصف الأعمال المنجزة</label><input id="sp-desc" class="input" required placeholder="تفاصيل الإنتاج الشهري..." /></div>
-          <button type="submit" class="btn btn-gold" style="width:100%;">حفظ الإنتاج الشهري</button>
+          <div class="field"><label>وصف وملاحظات الإنتاج</label><input id="sp-desc" class="input" required value="${esc(list[0]?.desc || '')}" placeholder="مثال: روتينية + طارئة / مشاريع..." /></div>
+          <button type="submit" class="btn btn-gold" style="width:100%;">حفظ الإنتاج الأحدث (وإلغاء السابق للشهر)</button>
         </form>
       ` : ''}
       ${list.map(r => `
         <div class="card" style="padding:11px;margin-bottom:8px;">
-          <div class="flex-between"><strong class="num text-gold">${fmt(r.amount)} ر.ي</strong><span class="badge b-neutral num">${r.date} • ${r.time}</span></div>
+          <div class="flex-between"><strong class="num text-gold">${fmt(r.amount)} ر.ي</strong><span class="badge b-neutral num">إلى تاريخ: ${esc(r.date)}</span></div>
           <div style="margin:6px 0;font-size:12.5px;">${esc(r.desc)} ${r.qty ? `(${r.qty} ${esc(r.unit)})` : ''}</div>
           ${can('delete') ? `<button type="button" class="btn btn-xs btn-danger" data-dl-pr="${r.id}">حذف</button>` : ''}
         </div>
@@ -588,14 +661,20 @@
     if (f) f.onsubmit = e => {
       e.preventDefault();
       const amt = Number(document.getElementById('sp-amt').value);
-      db.productions.unshift({
-        id: db.nextId++, periodId: activePeriods[0].id, centerId, amount: amt,
-        qty: Number(document.getElementById('sp-qty').value || 0), unit: document.getElementById('sp-unit').value,
-        date: document.getElementById('sp-date').value, time: document.getElementById('sp-time').value,
-        desc: document.getElementById('sp-desc').value, user: ui.user.name
+      const replaced = upsertProduction(db, {
+        periodId: activePeriods[0].id,
+        centerId,
+        amount: amt,
+        qty: Number(document.getElementById('sp-qty').value || 0),
+        unit: document.getElementById('sp-unit').value,
+        date: document.getElementById('sp-date').value,
+        time: document.getElementById('sp-time').value,
+        desc: document.getElementById('sp-desc').value,
+        user: ui.user.name
       });
-      logAudit(`تسجيل إنتاج شهري (${fmt(amt)}) — ${center.name}`);
-      saveDb(); toast('تم حفظ الإنتاج الشهري'); renderApp(); openProdSheet(centerId);
+      saveDb();
+      toast(replaced ? 'تم إلغاء الإنتاج السابق وحفظ الإنتاج الأحدث للشهر' : 'تم حفظ الإنتاج الشهري إلى تاريخه');
+      renderApp(); openProdSheet(centerId);
     };
     document.querySelectorAll('[data-dl-pr]').forEach(b => b.onclick = () => {
       db.productions = db.productions.filter(x => x.id !== Number(b.dataset.dlPr));
@@ -1087,14 +1166,18 @@
     if (f2) f2.onsubmit = e => {
       e.preventDefault();
       const amt = Number(document.getElementById('ep-a').value);
-      db.productions.unshift({
-        id: db.nextId++, periodId: Number(document.getElementById('ep-p').value),
-        centerId: Number(document.getElementById('ep-c').value), amount: amt,
-        qty: Number(document.getElementById('ep-q').value || 0), unit: document.getElementById('ep-u').value,
-        date: document.getElementById('ep-d').value, time: document.getElementById('ep-t').value,
-        desc: document.getElementById('ep-desc').value, user: ui.user.name
+      const replaced = upsertProduction(db, {
+        periodId: Number(document.getElementById('ep-p').value),
+        centerId: Number(document.getElementById('ep-c').value),
+        amount: amt,
+        qty: Number(document.getElementById('ep-q').value || 0),
+        unit: document.getElementById('ep-u').value,
+        date: document.getElementById('ep-d').value,
+        time: document.getElementById('ep-t').value,
+        desc: document.getElementById('ep-desc').value,
+        user: ui.user.name
       });
-      logAudit(`تسجيل إنتاج شهري بمبلغ ${fmt(amt)}`); saveDb(); toast('تم تسجيل الإنتاج الشهري'); renderApp();
+      saveDb(); toast(replaced ? 'تم إلغاء الإنتاج السابق وحفظ الجديد للشهر' : 'تم تسجيل الإنتاج الشهري إلى تاريخه'); renderApp();
     };
   }
 
@@ -1532,7 +1615,7 @@
             cnt++;
           });
         }
-        if (r.prod > 0) db.productions.unshift({ id: db.nextId++, periodId: pid, centerId: cid, amount: r.prod, qty: 0, unit: 'م²', date: today(), time: nowTime(), desc: `إنتاج مستورد من ${p.filename}`, user: ui.user.name });
+        if (r.prod > 0) upsertProduction(db, { periodId: pid, centerId: cid, amount: r.prod, qty: 0, unit: 'ر.ي', date: today(), time: nowTime(), desc: `إنتاج إلى تاريخ ${today()} — مستورد من ${p.filename}`, user: ui.user.name, silent: true });
       }
       logAudit(`استيراد ملف ${p.filename} (${cnt} حركة)`);
       ui.importPreview = null; saveDb(); toast(`تم تفريغ ${cnt} حركة في النظام بنجاح`); renderApp();
@@ -1705,17 +1788,15 @@
     if (err) err.classList.add('hidden');
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'جارٍ فك التشفير والتحقق...'; }
     try {
-      if (!db || !db.periods || db.periods.length < 3) {
+      const needsProd = !db || !db.appliedProdBatches || !db.appliedProdBatches.includes('prod_2026_12_2026-12-24');
+      if (!db || !db.periods || db.periods.length < 3 || needsProd) {
         if (!window.crypto || !window.crypto.subtle) throw new Error('يرجى فتح الرابط عبر HTTPS في متصفح Safari');
         const unlocked = await window.RMVaultUnlock(uname, pass);
         if (!unlocked) throw new Error('اسم المستخدم أو كلمة المرور غير صحيحة');
+        window.RM_SEED = unlocked;
         DEFAULT_CATEGORIES = unlocked.DEFAULT_CATEGORIES;
         SEED_PERIODS = unlocked.SEED_PERIODS;
-        if (!db) {
-          db = createInitialDb();
-        } else {
-          migrateDb(db);
-        }
+        if (!db) { db = createInitialDb(); } else { migrateDb(db); }
         saveDb();
         ui.periodId = db.periods[0]?.id || 1;
         ui.year = db.periods[0]?.year || 2026;
@@ -1743,6 +1824,13 @@
     const isStandalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
     const iosBox = document.getElementById('ios-install-box');
     if (isStandalone && iosBox) iosBox.classList.add('hidden');
+    const tpBtn = document.getElementById('btn-toggle-pass');
+    if (tpBtn) tpBtn.onclick = () => {
+      const pi = document.getElementById('l-pass');
+      const show = pi.type === 'password';
+      pi.type = show ? 'text' : 'password';
+      tpBtn.textContent = show ? 'إخفاء' : 'إظهار';
+    };
     if (safeStorageGet(THEME_KEY) === 'dark') {
       document.documentElement.setAttribute('data-theme', 'dark');
     }
@@ -1754,13 +1842,6 @@
       performLogin(u, p);
     });
 
-    const tpBtn = document.getElementById('btn-toggle-pass');
-    if (tpBtn) tpBtn.onclick = () => {
-      const pi = document.getElementById('l-pass');
-      const show = pi.type === 'password';
-      pi.type = show ? 'text' : 'password';
-      tpBtn.textContent = show ? 'إخفاء' : 'إظهار';
-    };
     const loginForm = document.getElementById('login-form');
     if (loginForm) {
       loginForm.onsubmit = e => {
