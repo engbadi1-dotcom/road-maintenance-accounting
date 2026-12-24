@@ -1,0 +1,17 @@
+{
+  "name": "حسابات مراكز الصيانة",
+  "short_name": "حسابات مراكز الصيانة",
+  "description": "النظام المحاسبي التنفيذي لفروع ومراكز صيانة الطرق",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0A251F",
+  "theme_color": "#0A251F",
+  "icons": [
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

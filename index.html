@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0A251F" />
+  <title>حسابات مراكز الصيانة</title>
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="حسابات مراكز الصيانة" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- LUXURY LOGIN / LOCK SCREEN -->
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-box">
+      <div class="auth-logo-wrap">
+        <svg class="auth-logo" viewBox="0 0 512 512" aria-label="حسابات مراكز الصيانة">
+          <defs>
+            <linearGradient id="gBg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0E322A"/><stop offset="100%" stop-color="#071B16"/></linearGradient>
+            <linearGradient id="gGold1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#E8BD67"/><stop offset="100%" stop-color="#B87D2B"/></linearGradient>
+          </defs>
+          <rect width="512" height="512" rx="118" fill="url(#gBg1)"/>
+          <rect x="22" y="22" width="468" height="468" rx="96" fill="none" stroke="rgba(232,189,103,0.34)" stroke-width="5"/>
+          <path d="M186 116 L326 116 L408 396 L104 396 Z" fill="#184B40"/>
+          <path d="M204 116 L308 116 L378 396 L134 396 Z" fill="#0B2620"/>
+          <rect x="248" y="140" width="16" height="36" rx="6" fill="url(#gGold1)"/>
+          <rect x="246" y="202" width="20" height="54" rx="7" fill="url(#gGold1)"/>
+          <rect x="243" y="286" width="26" height="76" rx="8" fill="url(#gGold1)"/>
+          <g transform="translate(304, 88)">
+            <rect width="132" height="132" rx="32" fill="#F8FAF7" stroke="#C89238" stroke-width="6"/>
+            <rect x="25" y="74" width="18" height="34" rx="5" fill="#0E322A"/>
+            <rect x="57" y="50" width="18" height="58" rx="5" fill="#1B7A56"/>
+            <rect x="89" y="26" width="18" height="82" rx="5" fill="url(#gGold1)"/>
+          </g>
+        </svg>
+        <h1 class="auth-title">حسابات مراكز الصيانة</h1>
+        <p class="auth-sub">النظام المحاسبي التنفيذي لفروع ومراكز صيانة الطرق</p>
+      </div>
+
+      <form id="login-form">
+        <div class="field">
+          <label for="l-user">اسم المستخدم</label>
+          <input id="l-user" class="input" type="text" autocomplete="username" required value="" placeholder="اسم المستخدم" />
+        </div>
+        <div class="field">
+          <label for="l-pass">كلمة المرور</label>
+          <input id="l-pass" class="input" type="password" autocomplete="current-password" required value="" placeholder="••••••••" />
+        </div>
+        <div id="l-err" class="text-danger hidden" style="font-size:12px;font-weight:700;margin-bottom:10px;"></div>
+        <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;font-size:14px;">الدخول إلى النظام</button>
+      </form>
+
+      <div id="ios-install-box" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);text-align:center;">
+        <div style="font-size:12px;font-weight:800;color:var(--emerald-900);margin-bottom:6px;">تثبيت الأيقونة على شاشة الآيفون الرئيسية</div>
+        <div class="text-muted" style="font-size:11.5px;line-height:1.65;margin-bottom:10px;">في متصفح <strong>Safari</strong> اضغط زر المشاركة (↑) أسفل الشاشة ثم اختر <strong>«إضافة إلى الشاشة الرئيسية»</strong>، أو نزّل ملف الاختصار المباشر:</div>
+        <a href="./RoadMaintenance.mobileconfig" class="btn btn-gold btn-sm" style="width:100%;text-decoration:none;">تنزيل اختصار أيقونة الآيفون المباشر</a>
+      </div>
+    </div>
+  </div>
+  </div>
+
+  <!-- MAIN APP SHELL -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- DESKTOP SIDEBAR -->
+    <aside class="sidebar no-print">
+      <div class="sb-brand">
+        <svg viewBox="0 0 512 512" aria-hidden="true">
+          <rect width="512" height="512" rx="118" fill="#0E322A"/>
+          <path d="M186 116 L326 116 L408 396 L104 396 Z" fill="#184B40"/>
+          <path d="M204 116 L308 116 L378 396 L134 396 Z" fill="#0B2620"/>
+          <rect x="248" y="140" width="16" height="36" rx="6" fill="#E2B35A"/>
+          <rect x="246" y="202" width="20" height="54" rx="7" fill="#E2B35A"/>
+          <rect x="243" y="286" width="26" height="76" rx="8" fill="#E2B35A"/>
+          <g transform="translate(304, 88)">
+            <rect width="132" height="132" rx="32" fill="#F8FAF7" stroke="#C89238" stroke-width="6"/>
+            <rect x="25" y="74" width="18" height="34" rx="5" fill="#0E322A"/>
+            <rect x="57" y="50" width="18" height="58" rx="5" fill="#1B7A56"/>
+            <rect x="89" y="26" width="18" height="82" rx="5" fill="#D9A441"/>
+          </g>
+        </svg>
+        <div>
+          <div class="sb-title">حسابات مراكز الصيانة</div>
+          <div class="sb-sub">نظام صيانة الطرق المتكامل</div>
+        </div>
+      </div>
+
+      <nav class="sb-nav" id="desktop-nav">
+        <div class="sb-sec">الرئيسية والإدخال</div>
+        <button class="sb-item active" data-tab="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5V21a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1v-10.5z"/></svg><span>الرئيسية والملخص الذكي</span></button>
+        <button class="sb-item" data-tab="ledger"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/></svg><span>كشف العهد والإنتاج</span></button>
+        <button class="sb-item" data-tab="entry"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg><span>إدخال صرف / إنتاج</span></button>
+
+        <div class="sb-sec">التحليل والتقارير</div>
+        <button class="sb-item" data-tab="analytics"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10M12 20V4M6 20v-6"/></svg><span>المقارنات والرسوم والمركز</span></button>
+        <button class="sb-item" data-tab="reports"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg><span>التقارير الدورية والطباعة</span></button>
+
+        <div class="sb-sec">الإدارة والملفات</div>
+        <button class="sb-item" data-tab="importer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><span>استيراد Excel / Word / PDF</span></button>
+        <button class="sb-item" data-tab="structure"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg><span>المراكز والفترات والبنود</span></button>
+        <button class="sb-item" data-tab="users"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/></svg><span>المستخدمون وسجل التدقيق</span></button>
+      </nav>
+
+      <div class="sb-footer">
+        <div>
+          <div id="sb-user-name" style="font-size:12.5px;font-weight:800;">—</div>
+          <div id="sb-user-role" style="font-size:11px;color:#9BB5AC;">—</div>
+        </div>
+        <button type="button" id="sb-lock" class="btn btn-xs" style="background:rgba(255,255,255,0.12);color:#FFF;border:none;">قفل</button>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT COLUMN -->
+    <div class="main-col">
+      <header class="topbar no-print">
+        <div class="tb-brand-mobile">
+          <svg viewBox="0 0 512 512" aria-hidden="true">
+            <rect width="512" height="512" rx="118" fill="#0E322A"/>
+            <path d="M186 116 L326 116 L408 396 L104 396 Z" fill="#184B40"/>
+            <rect x="245" y="150" width="22" height="54" rx="7" fill="#E2B35A"/>
+            <rect x="242" y="250" width="28" height="90" rx="8" fill="#E2B35A"/>
+            <rect x="308" y="88" width="124" height="124" rx="30" fill="#F8FAF7" stroke="#C89238" stroke-width="8"/>
+            <rect x="332" y="152" width="16" height="36" rx="4" fill="#0E322A"/>
+            <rect x="362" y="128" width="16" height="60" rx="4" fill="#1B7A56"/>
+            <rect x="392" y="108" width="16" height="80" rx="4" fill="#D9A441"/>
+          </svg>
+          <div style="min-width:0;">
+            <div style="font-size:14px;font-weight:900;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">حسابات مراكز الصيانة</div>
+            <div id="tb-mobile-sub" style="font-size:10.5px;color:var(--ink-3);">الرئيسية</div>
+          </div>
+        </div>
+        <h1 id="tb-title-desktop" class="tb-title tb-title-desktop">الرئيسية والملخص الذكي</h1>
+
+        <div class="tb-actions">
+          <button type="button" id="btn-period-picker" class="period-pill" title="تغيير الفترة أو مستوى العرض">
+            <span id="active-period-label">ديسمبر 2026</span>
+            <span style="font-size:10px;">▾</span>
+          </button>
+          <button type="button" id="btn-theme" class="icon-btn" title="تبديل المظهر الفاتح/الداكن">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+          </button>
+          <button type="button" id="btn-lock-top" class="icon-btn" title="قفل التطبيق / تبديل المستخدم">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <nav id="month-strip" class="month-strip no-print" aria-label="اختيار الشهر السريع"></nav>
+
+      <main id="page-wrap" class="page-wrap"></main>
+    </div>
+
+    <!-- NATIVE-STYLE MOBILE BOTTOM NAVIGATION BAR -->
+    <nav class="bottom-nav no-print" aria-label="التنقل السفلي">
+      <button type="button" class="bn-btn active" data-tab="home">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5V21a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1v-10.5z"/></svg>
+        <span>الرئيسية</span>
+      </button>
+      <button type="button" class="bn-btn" data-tab="ledger">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 3v18"/></svg>
+        <span>الكشف</span>
+      </button>
+      <button type="button" class="bn-btn bn-center-fab" data-tab="entry">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>
+        <span>إدخال</span>
+      </button>
+      <button type="button" class="bn-btn" data-tab="analytics">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+        <span>التحليلات</span>
+      </button>
+      <button type="button" class="bn-btn" data-tab="more">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>
+        <span>المزيد</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- BOTTOM SHEET / MODAL CONTAINER -->
+  <div id="sheet-root" class="sheet-backdrop hidden"></div>
+
+  <!-- TOAST STACK -->
+  <div id="toast-stack" class="toast-stack"></div>
+
+  <script src="./vault.js"></script>
+  <script src="./charts.js"></script>
+  <script src="./importer.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

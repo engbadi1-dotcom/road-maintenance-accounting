@@ -1,0 +1,1789 @@
+(() => {
+  const STORE_KEY = 'rm_mobile_pro_v2';
+  const THEME_KEY = 'rm_mobile_theme_v2';
+  const ARABIC_MONTHS = ['','يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
+  let DEFAULT_CATEGORIES = [];
+  let SEED_PERIODS = [];
+
+  const ROLE_PERMS = {
+    admin: ['read', 'write', 'delete', 'import', 'users', 'structure'],
+    accountant: ['read', 'write', 'delete', 'import', 'structure'],
+    data_entry: ['read', 'write', 'import'],
+    viewer: ['read'],
+  };
+  const ROLE_LABELS = { admin: 'مدير النظام', accountant: 'محاسب رئيسي', data_entry: 'مدخل بيانات', viewer: 'متخذ قرار' };
+  const SEC_LABELS = { main: 'مركز صيانة', procurement: 'مشتريات خاصة', admin_extra: 'بدلات وإدارة عامة' };
+  const TAB_TITLES = {
+    home: 'الرئيسية والملخص الذكي',
+    ledger: 'كشف العهد والمصروفات والإنتاج',
+    entry: 'إدخال مستقل (عهدة / إنتاج شهري)',
+    analytics: 'المقارنات والرسوم البيانية وعرض المركز',
+    more: 'التقارير والاستيراد وإدارة النظام',
+    reports: 'التقارير الدورية والطباعة',
+    importer: 'استيراد ملفات Excel / Word / PDF',
+    structure: 'إدارة المراكز والفترات والبنود',
+    users: 'المستخدمون والصلاحيات وسجل التدقيق',
+  };
+
+  function simpleHash(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return 'h_' + (h >>> 0).toString(16);
+  }
+
+  function injectSeedPeriod(targetDb, sp) {
+    const catByKey = Object.fromEntries(targetDb.categories.map(c => [c.key, c]));
+    const periodId = targetDb.periods.some(p => p.id === sp.id) ? targetDb.nextId++ : sp.id;
+    targetDb.periods.push({
+      id: periodId, year: sp.year, month: sp.month, label: sp.label,
+      disbursed: sp.disbursed, dieselPrice: sp.dieselPrice, notes: sp.notes
+    });
+    targetDb.periods.sort((a, b) => (b.year - a.year) || (b.month - a.month));
+    const ym = `${sp.year}-${String(sp.month).padStart(2, '0')}`;
+
+    sp.rows.forEach((row, idx) => {
+      const center = targetDb.centers[idx] || targetDb.centers.find(c => c.name === row[1]);
+      if (!center) return;
+      for (const [k, parts] of Object.entries(row[3])) {
+        const cat = catByKey[k];
+        if (!cat) continue;
+        parts.forEach((amt, pIdx) => {
+          const day = String(Math.min(28, 1 + Math.floor((pIdx * 26) / Math.max(1, parts.length)))).padStart(2, '0');
+          const hr = String(8 + (pIdx % 8)).padStart(2, '0');
+          const isNeg = Number(amt) < 0;
+          const desc = isNeg
+            ? `تسوية / استقطاع رقم ${pIdx + 1} — ${cat.name} (${sp.label})`
+            : (parts.length > 1
+              ? `دفعة ${pIdx + 1} من ${parts.length} — ${cat.name} (${sp.label})`
+              : `${cat.name} — كشف ${sp.label}`);
+          targetDb.transactions.push({
+            id: targetDb.nextId++, periodId, centerId: center.id, catKey: k, amount: amt,
+            date: `${ym}-${day}`, time: `${hr}:00`, desc,
+            ref: `${sp.refPrefix}-${row[0]}-${pIdx + 1}`,
+            user: 'مدير النظام العام'
+          });
+        });
+      }
+    });
+  }
+
+  function createInitialDb() {
+    const selfKeys = ['مأرب', 'سيئون', 'المهرة', 'المكلا', 'لحج', 'شبوة'];
+    const baseRows = SEED_PERIODS[0].rows;
+    const centers = baseRows.map((row, idx) => ({
+      id: idx + 1,
+      code: row[0],
+      name: row[1],
+      section: row[2] === 'a' ? 'admin_extra' : (row[2] === 'p' ? 'procurement' : 'main'),
+      policy: selfKeys.some(k => row[1].includes(k)) ? 'self' : 'central',
+      desc: ''
+    }));
+
+    const fresh = {
+      nextId: 100,
+      periods: [],
+      centers,
+      categories: JSON.parse(JSON.stringify(DEFAULT_CATEGORIES)),
+      transactions: [],
+      productions: [],
+      users: [
+        { id: 1, username: 'admin', name: 'مدير النظام العام', role: 'admin', passHash: simpleHash('Admin@2026'), active: true, phone: '' },
+        { id: 2, username: 'accountant', name: 'المحاسب الرئيسي', role: 'accountant', passHash: simpleHash('Acc@2026'), active: true, phone: '' },
+        { id: 3, username: 'director', name: 'متخذ القرار (الإدارة العليا)', role: 'viewer', passHash: simpleHash('Dir@2026'), active: true, phone: '' },
+      ],
+      audit: [{ time: nowStamp(), user: 'النظام', action: 'تهيئة النظام وتفريغ كشفي نوفمبر 2026 (456,758,335 ر.ي) وديسمبر 2026 (408,506,901 ر.ي) بدقة 100%' }]
+    };
+    for (const sp of SEED_PERIODS) injectSeedPeriod(fresh, sp);
+    return fresh;
+  }
+
+  function migrateDb(targetDb) {
+    let changed = false;
+    // Ensure new categories from DEFAULT_CATEGORIES exist (e.g. عهد إضافية & مبالغ محتجزة)
+    for (const cat of DEFAULT_CATEGORIES) {
+      if (!targetDb.categories.some(c => c.key === cat.key)) {
+        const insertAt = Math.min(cat.id - 1, targetDb.categories.length);
+        targetDb.categories.splice(insertAt, 0, JSON.parse(JSON.stringify(cat)));
+        changed = true;
+      }
+    }
+    // Ensure all SEED_PERIODS (including November 2026) are loaded
+    for (const sp of SEED_PERIODS) {
+      if (!targetDb.periods.some(p => p.year === sp.year && p.month === sp.month)) {
+        injectSeedPeriod(targetDb, sp);
+        targetDb.audit.unshift({ time: nowStamp(), user: 'النظام', action: `تفريغ بيانات كشف ${sp.label} بدقة 100%` });
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  let db = null;
+  function loadLocalDb() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.centers && parsed.periods) return parsed;
+      }
+    } catch {}
+    return null;
+  }
+  db = loadLocalDb();
+
+  function saveDb() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch {}
+  }
+
+  const ui = {
+    user: null,
+    tab: 'home',
+    scope: 'monthly', // monthly | quarterly | semiannual | annual
+    periodId: db?.periods?.[0]?.id || 1,
+    year: db?.periods?.[0]?.year || 2026,
+    bucket: 4,
+    ledgerMode: window.innerWidth <= 820 ? 'cards' : 'table',
+    inlineEdit: false,
+    search: '',
+    sectionFilter: 'all',
+    showSupp: true,
+    entryType: 'tx', // tx | prod
+    analyticsSub: 'compare', // compare | charts | center
+    centerViewId: db?.centers?.[0]?.id || 1,
+    cmpGran: 'monthly',
+    cmpCenters: [],
+    cmpChartType: 'bar',
+    chartDataset: 'top_centers',
+    chartType: 'bar',
+    chartStyle: 'executive',
+    repGran: 'monthly',
+    repYear: 2026,
+    repBucket: 12,
+    repTemplate: 'full_sheet',
+    importPreview: null,
+  };
+
+  // ==================== HELPERS & NATIVE BRIDGE ====================
+  function esc(s) {
+    return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function fmt(n) {
+    const r = Math.round(Number(n || 0));
+    if (!Number.isFinite(r)) return '0';
+    return r < 0 ? '\u2066-' + Math.abs(r).toLocaleString('en-US') + '\u2069' : r.toLocaleString('en-US');
+  }
+  function today() { return new Date().toISOString().slice(0, 10); }
+  function nowTime() { return new Date().toTimeString().slice(0, 5); }
+  function nowStamp() { return `${today()} ${nowTime()}`; }
+  function can(p) { return ui.user && (ROLE_PERMS[ui.user.role] || []).includes(p); }
+  function logAudit(action) {
+    db.audit.unshift({ time: nowStamp(), user: ui.user ? ui.user.name : 'النظام', action });
+    if (db.audit.length > 150) db.audit.length = 150;
+  }
+
+  function toast(msg, type = '') {
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.textContent = msg;
+    document.getElementById('toast-stack').appendChild(el);
+    setTimeout(() => el.remove(), 3000);
+  }
+
+  function downloadOrBridge(filename, mime, content, isBase64 = false) {
+    if (window.AndroidBridge && typeof window.AndroidBridge.saveFile === 'function') {
+      try {
+        const b64 = isBase64 ? content : btoa(unescape(encodeURIComponent(content)));
+        window.AndroidBridge.saveFile(filename, mime, b64);
+        toast(`تم حفظ الملف في التنزيلات: ${filename}`);
+        return;
+      } catch (e) {
+        toast('تعذر الحفظ عبر الهاتف: ' + e.message, 'error');
+      }
+    }
+    let blob;
+    if (isBase64) {
+      const bin = atob(content);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      blob = new Blob([arr], { type: mime });
+    } else {
+      blob = new Blob([content], { type: mime });
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`تم تصدير ${filename}`);
+  }
+
+  function printOrBridge(title) {
+    if (window.AndroidBridge && typeof window.AndroidBridge.printPage === 'function') {
+      window.AndroidBridge.printPage(title || 'تقرير حسابات مراكز الصيانة');
+    } else {
+      window.print();
+    }
+  }
+
+  function shareOrCopy(title, text) {
+    if (window.AndroidBridge && typeof window.AndroidBridge.shareText === 'function') {
+      window.AndroidBridge.shareText(title, text);
+      return;
+    }
+    if (navigator.share) {
+      navigator.share({ title, text }).catch(() => {});
+      return;
+    }
+    navigator.clipboard?.writeText(text).then(() => toast('تم نسخ الملخص التنفيذي للحافظة')).catch(() => toast('تم تجهيز النص'));
+  }
+
+  // Hardware Back Button integration for Android APK
+  window.__rmHandleBack = () => {
+    const sheet = document.getElementById('sheet-root');
+    if (sheet && !sheet.classList.contains('hidden')) {
+      closeSheet();
+      return true;
+    }
+    if (ui.user && ui.tab !== 'home') {
+      switchTab('home');
+      return true;
+    }
+    return false;
+  };
+
+  // ==================== DATA ENGINE ====================
+  function getPeriodsBy(scope, year, bucket, periodId) {
+    if (scope === 'monthly') {
+      const p = db.periods.find(x => x.id === Number(periodId)) || db.periods.find(x => x.year === Number(year) && x.month === Number(bucket));
+      return p ? [p] : (db.periods[0] ? [db.periods[0]] : []);
+    }
+    if (scope === 'quarterly') {
+      const q = Number(bucket || 4);
+      const ms = [(q - 1) * 3 + 1, (q - 1) * 3 + 2, (q - 1) * 3 + 3];
+      return db.periods.filter(p => p.year === Number(year) && ms.includes(p.month));
+    }
+    if (scope === 'semiannual') {
+      const h = Number(bucket || 2);
+      return db.periods.filter(p => p.year === Number(year) && (h === 1 ? p.month <= 6 : p.month >= 7));
+    }
+    return db.periods.filter(p => p.year === Number(year));
+  }
+
+  function getActivePeriods() {
+    return getPeriodsBy(ui.scope, ui.year, ui.bucket, ui.periodId);
+  }
+
+  function computeMatrix(periods, filterIds = null) {
+    const pIds = new Set(periods.map(p => p.id));
+    const centers = filterIds && filterIds.length ? db.centers.filter(c => filterIds.includes(c.id)) : db.centers;
+    const progKeys = new Set(db.categories.filter(c => c.group === 'program').map(c => c.key));
+    const byCat = Object.fromEntries(db.categories.map(c => [c.key, 0]));
+    const txMap = new Map();
+    const prodMap = new Map();
+
+    for (const t of db.transactions) {
+      if (!pIds.has(t.periodId)) continue;
+      const k = `${t.centerId}:${t.catKey}`;
+      const cur = txMap.get(k) || { sum: 0, count: 0 };
+      cur.sum += Number(t.amount || 0);
+      cur.count += 1;
+      txMap.set(k, cur);
+    }
+    for (const pr of db.productions) {
+      if (!pIds.has(pr.periodId)) continue;
+      const cur = prodMap.get(pr.centerId) || { sum: 0, count: 0 };
+      cur.sum += Number(pr.amount || 0);
+      cur.count += 1;
+      prodMap.set(pr.centerId, cur);
+    }
+
+    let mainTotal = 0, progTotal = 0, adminTotal = 0, prodTotal = 0;
+    const rows = centers.map(c => {
+      const vals = {}, counts = {};
+      let rowProg = 0;
+      for (const cat of db.categories) {
+        const cell = txMap.get(`${c.id}:${cat.key}`) || { sum: 0, count: 0 };
+        vals[cat.key] = cell.sum;
+        counts[cat.key] = cell.count;
+        byCat[cat.key] = (byCat[cat.key] || 0) + cell.sum;
+        if (progKeys.has(cat.key)) rowProg += cell.sum;
+      }
+      const pr = prodMap.get(c.id) || { sum: 0, count: 0 };
+      progTotal += rowProg;
+      if (c.section === 'admin_extra') adminTotal += rowProg; else mainTotal += rowProg;
+      prodTotal += pr.sum;
+      return {
+        center: c, vals, counts,
+        programTotal: rowProg,
+        productionTotal: pr.sum,
+        productionCount: pr.count,
+        netBalance: pr.sum - rowProg,
+        ratio: pr.sum > 0 ? Number(((rowProg / pr.sum) * 100).toFixed(1)) : null,
+        efficiency: pr.sum > 0 && rowProg > 0 ? Number((pr.sum / rowProg).toFixed(2)) : null,
+      };
+    });
+
+    const disbursed = periods.reduce((s, p) => s + Number(p.disbursed || 0), 0);
+    const dieselPrice = periods[periods.length - 1]?.dieselPrice || 475;
+    const dieselLiters = byCat.proposed_diesel || 0;
+    return {
+      periods, rows,
+      totals: {
+        byCat, mainTotal, progTotal, adminTotal, prodTotal,
+        netBalance: prodTotal - progTotal,
+        ratio: prodTotal > 0 ? Number(((progTotal / prodTotal) * 100).toFixed(1)) : null,
+        disbursed, reconBalance: disbursed - mainTotal,
+        disbursedPct: mainTotal > 0 ? Math.min(100, Number(((disbursed / mainTotal) * 100).toFixed(1))) : 0,
+        dieselLiters, dieselCost: dieselLiters * dieselPrice, dieselPrice
+      }
+    };
+  }
+
+  function computeSmartSummary(matrix) {
+    const { rows, totals, periods } = matrix;
+    const active = rows.filter(r => r.center.section !== 'admin_extra' && r.programTotal > 0);
+    const sorted = [...active].sort((a, b) => b.programTotal - a.programTotal);
+    const top5 = sorted.slice(0, 5);
+    const top5Sum = top5.reduce((s, r) => s + r.programTotal, 0);
+    const top5Share = totals.mainTotal > 0 ? Number(((top5Sum / totals.mainTotal) * 100).toFixed(1)) : 0;
+    const vals = active.map(r => r.programTotal).sort((a, b) => a - b);
+    const median = vals.length ? vals[Math.floor(vals.length / 2)] : 0;
+    const outliers = active.filter(r => median > 0 && r.programTotal >= median * 1.9);
+    const progCats = db.categories.filter(c => c.group === 'program').map(c => ({
+      name: c.name, amount: totals.byCat[c.key] || 0,
+      share: totals.progTotal > 0 ? Number((((totals.byCat[c.key] || 0) / totals.progTotal) * 100).toFixed(1)) : 0
+    })).sort((a, b) => b.amount - a.amount);
+
+    const periodLabel = periods.map(p => p.label).join(' + ') || 'بدون فترة';
+    const insights = [];
+    if (totals.reconBalance < 0) {
+      insights.push({
+        tone: 'warning', title: `فجوة صرف متبقية (${fmt(Math.abs(totals.reconBalance))} ر.ي)`,
+        detail: `نسبة الصرف الفعلي ${totals.disbursedPct}% (${fmt(totals.disbursed)} ر.ي) من إجمالي المعتمد بالجدول (${fmt(totals.mainTotal)} ر.ي).`,
+        rec: 'جدولة الدفعات المتبقية حسب أولوية الإنتاج الميداني للمراكز.'
+      });
+    }
+    if (top5.length) {
+      insights.push({
+        tone: 'info', title: `تركّز الإنفاق في أعلى 5 مراكز (${top5Share}%)`,
+        detail: `${top5.map(r => r.center.name).join('، ')} تستحوذ على ${fmt(top5Sum)} ر.ي من إجمالي البرنامج.`,
+        rec: 'مطابقة إنتاجية هذه المراكز الخمسة شهرياً مع سقوف العهد.'
+      });
+    }
+    if (outliers.length) {
+      insights.push({
+        tone: 'warning', title: `رصد ${outliers.length} مراكز فوق ضعف الوسيط (${fmt(median)} ر.ي)`,
+        detail: outliers.map(r => `${r.center.name}: ${fmt(r.programTotal)}`).join(' • '),
+        rec: 'مراجعة مبررات الصرف المرتفع (إنشائية / ديزل / دفعات متكررة).'
+      });
+    }
+    insights.push({
+      tone: totals.prodTotal > 0 ? 'success' : 'info',
+      title: totals.prodTotal > 0 ? `كفاءة الإنتاج مقابل المصروفات (${totals.ratio}%)` : 'عمود الإنتاج الشهري جاهز للمقارنة',
+      detail: totals.prodTotal > 0 ? `الإنتاج المسجل ${fmt(totals.prodTotal)} ر.ي مقابل مصروف ${fmt(totals.progTotal)} ر.ي (صافي ${fmt(totals.netBalance)} ر.ي).` : 'أضف قيمة الإنتاج الشهري لأي مركز لتظهر نسب الكفاءة والفائض/العجز تلقائياً.',
+      rec: 'توثيق مستخلصات الإنتاج شهرياً لرفع دقة قرارات التمويل.'
+    });
+
+    const narrative = [
+      `الخلاصة التنفيذية لمتخذي القرار — ${periodLabel}`,
+      `• إجمالي برنامج المراكز (46 بنداً): ${fmt(totals.mainTotal)} ر.ي (الشامل مع البدلات: ${fmt(totals.progTotal)} ر.ي).`,
+      `• المبلغ المصروف الفعلي: ${fmt(totals.disbursed)} ر.ي (${totals.disbursedPct}%) | الرصيد: ${fmt(totals.reconBalance)} ر.ي.`,
+      `• المخصصات المساندة: ديزل مقترح ${fmt(totals.dieselLiters)} لتر (${fmt(totals.dieselCost)} ر.ي)، إسفلت سائل ${fmt(totals.byCat.liquid_asphalt || 0)} ر.ي، صرف العيد ${fmt(totals.byCat.eid_disbursement || 0)} ر.ي.`,
+      `• أعلى 3 مراكز إنفاقاً: ${top5.slice(0, 3).map((r, i) => `${i + 1}) ${r.center.name} (${fmt(r.programTotal)})`).join(' — ')}.`,
+      `• مقارنة الإنتاج بالمصروفات: ${totals.prodTotal > 0 ? `${fmt(totals.prodTotal)} ر.ي (نسبة المصروف ${totals.ratio}%)` : 'بانتظار تسجيل الإنتاج الشهري'}.`
+    ].join('\n');
+
+    return { periodLabel, top5, top5Share, activeCount: active.length, progCats, insights, narrative };
+  }
+
+  // ==================== SHEETS & PICKERS ====================
+  function openSheet(title, bodyHtml) {
+    const root = document.getElementById('sheet-root');
+    root.innerHTML = `
+      <div class="sheet-panel" role="dialog" aria-modal="true">
+        <div class="sheet-handle"></div>
+        <div class="sheet-head">
+          <strong style="font-size:15px;">${esc(title)}</strong>
+          <button type="button" id="sheet-close" class="btn btn-xs">✕ إغلاق</button>
+        </div>
+        <div class="sheet-body">${bodyHtml}</div>
+      </div>
+    `;
+    root.classList.remove('hidden');
+    document.getElementById('sheet-close').onclick = closeSheet;
+    root.onclick = e => { if (e.target === root) closeSheet(); };
+  }
+
+  function closeSheet() {
+    const root = document.getElementById('sheet-root');
+    root.classList.add('hidden');
+    root.innerHTML = '';
+  }
+
+  function openPeriodPickerSheet() {
+    const years = [...new Set(db.periods.map(p => p.year))].sort((a, b) => b - a);
+    openSheet('اختيار الفترة ومستوى العرض الزمني', `
+      <div class="field">
+        <label>مستوى العرض</label>
+        <div class="segmented" style="width:100%;display:grid;grid-template-columns:repeat(4,1fr);">
+          ${[['monthly','شهري'],['quarterly','ربع سنوي'],['semiannual','نصف سنوي'],['annual','سنوي']].map(([k,l]) =>
+            `<button type="button" class="seg-btn ${ui.scope === k ? 'active' : ''}" data-pick-scope="${k}">${l}</button>`
+          ).join('')}
+        </div>
+      </div>
+      <div id="pp-options" style="display:flex;flex-direction:column;gap:7px;margin-top:12px;"></div>
+    `);
+
+    const renderOpts = () => {
+      const box = document.getElementById('pp-options');
+      if (ui.scope === 'monthly') {
+        box.innerHTML = db.periods.map(p => `
+          <button type="button" class="btn ${p.id === ui.periodId ? 'btn-primary' : ''}" style="justify-content:space-between;" data-pick-val="${p.id}">
+            <span>${esc(p.label)}</span><span class="num" style="font-size:11.5px;opacity:0.85;">${p.year}/${String(p.month).padStart(2,'0')}</span>
+          </button>
+        `).join('');
+      } else if (ui.scope === 'quarterly') {
+        box.innerHTML = years.flatMap(y => [4,3,2,1].map(q => `
+          <button type="button" class="btn ${ui.year === y && ui.bucket === q ? 'btn-primary' : ''}" data-pick-val="${y}:${q}">الربع ${q} — ${y}</button>
+        `)).join('');
+      } else if (ui.scope === 'semiannual') {
+        box.innerHTML = years.flatMap(y => [2,1].map(h => `
+          <button type="button" class="btn ${ui.year === y && ui.bucket === h ? 'btn-primary' : ''}" data-pick-val="${y}:${h}">النصف ${h === 1 ? 'الأول' : 'الثاني'} — ${y}</button>
+        `)).join('');
+      } else {
+        box.innerHTML = years.map(y => `
+          <button type="button" class="btn ${ui.year === y ? 'btn-primary' : ''}" data-pick-val="${y}">السنة المالية ${y}</button>
+        `).join('');
+      }
+      box.querySelectorAll('[data-pick-val]').forEach(b => b.onclick = () => {
+        const v = b.dataset.pickVal;
+        if (ui.scope === 'monthly') { ui.periodId = Number(v); const p = db.periods.find(x => x.id === ui.periodId); if (p) ui.year = p.year; }
+        else if (ui.scope === 'annual') ui.year = Number(v);
+        else { const [y, bk] = v.split(':'); ui.year = Number(y); ui.bucket = Number(bk); }
+        closeSheet(); renderApp();
+      });
+    };
+
+    document.querySelectorAll('[data-pick-scope]').forEach(b => b.onclick = () => {
+      ui.scope = b.dataset.pickScope;
+      if (ui.scope === 'quarterly') ui.bucket = 4;
+      if (ui.scope === 'semiannual') ui.bucket = 2;
+      document.querySelectorAll('[data-pick-scope]').forEach(x => x.classList.toggle('active', x.dataset.pickScope === ui.scope));
+      renderOpts();
+    });
+    renderOpts();
+  }
+
+  function openCellSheet(centerId, catKey) {
+    const center = db.centers.find(c => c.id === centerId);
+    const cat = db.categories.find(c => c.key === catKey);
+    const activePeriods = getActivePeriods();
+    const pIds = new Set(activePeriods.map(p => p.id));
+    const txs = db.transactions.filter(t => pIds.has(t.periodId) && t.centerId === centerId && t.catKey === catKey);
+    const sum = txs.reduce((s, t) => s + Number(t.amount || 0), 0);
+
+    openSheet(`${center.name} • ${cat.name}`, `
+      <div class="flex-between" style="padding:10px 12px;border-radius:12px;background:var(--emerald-soft);margin-bottom:12px;">
+        <span style="font-weight:700;">الإجمالي الحالي (${txs.length} دفعة)</span>
+        <strong class="num" style="font-size:16px;">${fmt(sum)} ${esc(cat.unit)}</strong>
+      </div>
+      ${activePeriods.length === 1 && can('write') ? `
+        <form id="sh-add-tx" style="padding:12px;border-radius:14px;background:var(--surface-2);border:1px solid var(--border);margin-bottom:14px;">
+          <div style="font-weight:800;font-size:13px;margin-bottom:9px;">+ إضافة دفعة جديدة موثّقة بالتاريخ والوقت</div>
+          <div class="grid-2">
+            <div class="field"><label>المبلغ</label><input id="st-amt" type="number" step="any" class="input" required placeholder="مثال: 1500000" /></div>
+            <div class="field"><label>رقم السند</label><input id="st-ref" class="input" placeholder="اختياري" /></div>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label>التاريخ</label><input id="st-date" type="date" class="input" value="${today()}" required /></div>
+            <div class="field"><label>الوقت</label><input id="st-time" type="time" class="input" value="${nowTime()}" required /></div>
+          </div>
+          <div class="field"><label>وصف المبلغ وتفاصيل الصرف</label><input id="st-desc" class="input" required placeholder="اكتب وصفاً واضحاً..." /></div>
+          <button type="submit" class="btn btn-primary" style="width:100%;">حفظ الدفعة</button>
+        </form>
+      ` : ''}
+      <div style="font-weight:800;margin-bottom:8px;">سجل الدفعات التفصيلي</div>
+      ${txs.length === 0 ? '<p class="text-muted">لا توجد دفعات مسجلة في هذه الخلية.</p>' : txs.map(t => `
+        <div class="card" style="padding:12px;margin-bottom:9px;">
+          <div class="flex-between">
+            <strong class="num" style="font-size:15px;color:var(--emerald-900);">${fmt(t.amount)} ${esc(cat.unit)}</strong>
+            <span class="badge b-neutral num">${esc(t.date)} • ${esc(t.time)}</span>
+          </div>
+          <div style="margin:8px 0;">
+            ${can('write') ? `<input data-ed-desc="${t.id}" class="input" style="padding:6px 9px;font-size:12.5px;" value="${esc(t.desc)}" />` : `<div>${esc(t.desc)}</div>`}
+          </div>
+          <div class="flex-between text-muted" style="font-size:11px;">
+            <span>المُدخل: ${esc(t.user)} ${t.ref ? `| ${esc(t.ref)}` : ''}</span>
+            <div class="flex-gap">
+              ${can('write') ? `<button type="button" class="btn btn-xs btn-primary" data-sv-tx="${t.id}">حفظ الوصف</button>` : ''}
+              ${can('delete') ? `<button type="button" class="btn btn-xs btn-danger" data-dl-tx="${t.id}">حذف</button>` : ''}
+            </div>
+          </div>
+        </div>
+      `).join('')}
+    `);
+
+    const f = document.getElementById('sh-add-tx');
+    if (f) f.onsubmit = e => {
+      e.preventDefault();
+      const amt = Number(document.getElementById('st-amt').value);
+      db.transactions.unshift({
+        id: db.nextId++, periodId: activePeriods[0].id, centerId, catKey, amount: amt,
+        date: document.getElementById('st-date').value, time: document.getElementById('st-time').value,
+        desc: document.getElementById('st-desc').value, ref: document.getElementById('st-ref').value,
+        user: ui.user.name
+      });
+      logAudit(`إضافة دفعة (${fmt(amt)}) — ${center.name} / ${cat.name}`);
+      saveDb(); toast('تم حفظ الدفعة بنجاح'); renderApp(); openCellSheet(centerId, catKey);
+    };
+    document.querySelectorAll('[data-sv-tx]').forEach(b => b.onclick = () => {
+      const id = Number(b.dataset.svTx), tx = db.transactions.find(x => x.id === id);
+      if (tx) { tx.desc = document.querySelector(`[data-ed-desc="${id}"]`).value; logAudit(`تعديل وصف دفعة #${id}`); saveDb(); toast('تم تحديث الوصف'); }
+    });
+    document.querySelectorAll('[data-dl-tx]').forEach(b => b.onclick = () => {
+      const id = Number(b.dataset.dlTx);
+      db.transactions = db.transactions.filter(x => x.id !== id);
+      logAudit(`حذف دفعة صرف #${id}`); saveDb(); toast('تم حذف الدفعة'); renderApp(); openCellSheet(centerId, catKey);
+    });
+  }
+
+  function openProdSheet(centerId) {
+    const center = db.centers.find(c => c.id === centerId);
+    const activePeriods = getActivePeriods();
+    const pIds = new Set(activePeriods.map(p => p.id));
+    const list = db.productions.filter(x => pIds.has(x.periodId) && x.centerId === centerId);
+    const sum = list.reduce((s, r) => s + Number(r.amount || 0), 0);
+
+    openSheet(`الإنتاج الشهري • ${center.name}`, `
+      <div class="flex-between" style="padding:10px 12px;border-radius:12px;background:var(--gold-soft);margin-bottom:12px;">
+        <span style="font-weight:700;">إجمالي الإنتاج المسجل</span>
+        <strong class="num text-gold" style="font-size:16px;">${fmt(sum)} ر.ي</strong>
+      </div>
+      ${activePeriods.length === 1 && can('write') ? `
+        <form id="sh-add-pr" style="padding:12px;border-radius:14px;background:var(--surface-2);border:1px solid var(--border);margin-bottom:14px;">
+          <div class="grid-2">
+            <div class="field"><label>قيمة الإنتاج (ر.ي)</label><input id="sp-amt" type="number" step="any" class="input" required placeholder="مثال: 25000000" /></div>
+            <div class="field"><label>الكمية والوحدة</label><div class="flex-gap"><input id="sp-qty" type="number" class="input" value="0" style="width:80px;"/><select id="sp-unit" class="select" style="flex:1;"><option>م²</option><option>م³</option><option>طن</option><option>كم</option></select></div></div>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label>التاريخ</label><input id="sp-date" type="date" class="input" value="${today()}" /></div>
+            <div class="field"><label>الوقت</label><input id="sp-time" type="time" class="input" value="${nowTime()}" /></div>
+          </div>
+          <div class="field"><label>وصف الأعمال المنجزة</label><input id="sp-desc" class="input" required placeholder="تفاصيل الإنتاج الشهري..." /></div>
+          <button type="submit" class="btn btn-gold" style="width:100%;">حفظ الإنتاج الشهري</button>
+        </form>
+      ` : ''}
+      ${list.map(r => `
+        <div class="card" style="padding:11px;margin-bottom:8px;">
+          <div class="flex-between"><strong class="num text-gold">${fmt(r.amount)} ر.ي</strong><span class="badge b-neutral num">${r.date} • ${r.time}</span></div>
+          <div style="margin:6px 0;font-size:12.5px;">${esc(r.desc)} ${r.qty ? `(${r.qty} ${esc(r.unit)})` : ''}</div>
+          ${can('delete') ? `<button type="button" class="btn btn-xs btn-danger" data-dl-pr="${r.id}">حذف</button>` : ''}
+        </div>
+      `).join('') || '<p class="text-muted">لا يوجد إنتاج شهري مسجل لهذا المركز بعد.</p>'}
+    `);
+
+    const f = document.getElementById('sh-add-pr');
+    if (f) f.onsubmit = e => {
+      e.preventDefault();
+      const amt = Number(document.getElementById('sp-amt').value);
+      db.productions.unshift({
+        id: db.nextId++, periodId: activePeriods[0].id, centerId, amount: amt,
+        qty: Number(document.getElementById('sp-qty').value || 0), unit: document.getElementById('sp-unit').value,
+        date: document.getElementById('sp-date').value, time: document.getElementById('sp-time').value,
+        desc: document.getElementById('sp-desc').value, user: ui.user.name
+      });
+      logAudit(`تسجيل إنتاج شهري (${fmt(amt)}) — ${center.name}`);
+      saveDb(); toast('تم حفظ الإنتاج الشهري'); renderApp(); openProdSheet(centerId);
+    };
+    document.querySelectorAll('[data-dl-pr]').forEach(b => b.onclick = () => {
+      db.productions = db.productions.filter(x => x.id !== Number(b.dataset.dlPr));
+      saveDb(); renderApp(); openProdSheet(centerId);
+    });
+  }
+
+  function exportCsv(matrix) {
+    const prog = db.categories.filter(c => c.group === 'program');
+    const supp = db.categories.filter(c => c.group !== 'program');
+    const hdr = ['م', 'الفرع / المركز', ...prog.map(c => c.name), 'إجمالي المصروف', 'الإنتاج الشهري', 'صافي الإنتاج-المصروف', ...supp.map(c => c.name)];
+    const lines = [hdr, ...matrix.rows.map((r, i) => [
+      r.center.code || i + 1, r.center.name, ...prog.map(c => r.vals[c.key] || 0),
+      r.programTotal, r.productionTotal, r.netBalance, ...supp.map(c => r.vals[c.key] || 0)
+    ])];
+    const csv = '\uFEFF' + lines.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    downloadOrBridge(`road_maintenance_${today()}.csv`, 'text/csv;charset=utf-8', csv, false);
+  }
+
+  // ==================== NAVIGATION & SHELL ====================
+  function switchTab(tab) {
+    ui.tab = tab;
+    const primaryTab = ['reports', 'importer', 'structure', 'users'].includes(tab) ? 'more' : tab;
+    document.querySelectorAll('#desktop-nav .sb-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    document.querySelectorAll('.bottom-nav .bn-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === primaryTab));
+    document.getElementById('tb-title-desktop').textContent = TAB_TITLES[tab] || 'حسابات مراكز الصيانة';
+    document.getElementById('tb-mobile-sub').textContent = TAB_TITLES[tab] || '';
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    renderApp();
+  }
+
+  function renderMonthStrip() {
+    const el = document.getElementById('month-strip');
+    if (!el) return;
+    const periods = [...db.periods].sort((a, b) => (b.year - a.year) || (b.month - a.month));
+    const pills = periods.map(p => {
+      const isActive = ui.scope === 'monthly' && ui.periodId === p.id;
+      return `<button type="button" class="ms-pill ${isActive ? 'active' : ''}" data-ms-pid="${p.id}">${esc(p.label)}</button>`;
+    });
+    const isQ4 = ui.scope === 'quarterly' && ui.year === 2026 && ui.bucket === 4;
+    const isAnn = ui.scope === 'annual' && ui.year === 2026;
+    pills.push(`<button type="button" class="ms-pill ms-q ${isQ4 ? 'active' : ''}" data-ms-q4="1">الربع الرابع 2026 (${periods.filter(p => p.year === 2026 && p.month >= 10).length} أشهر)</button>`);
+    pills.push(`<button type="button" class="ms-pill ms-q ${isAnn ? 'active' : ''}" data-ms-yr="2026">إجمالي سنة 2026</button>`);
+    el.innerHTML = pills.join('');
+
+    el.querySelectorAll('[data-ms-pid]').forEach(b => b.onclick = () => {
+      ui.scope = 'monthly';
+      ui.periodId = Number(b.dataset.msPid);
+      const p = db.periods.find(x => x.id === ui.periodId);
+      if (p) ui.year = p.year;
+      renderApp();
+    });
+    const q4Btn = el.querySelector('[data-ms-q4]');
+    if (q4Btn) q4Btn.onclick = () => { ui.scope = 'quarterly'; ui.year = 2026; ui.bucket = 4; renderApp(); };
+    const yrBtn = el.querySelector('[data-ms-yr]');
+    if (yrBtn) yrBtn.onclick = () => { ui.scope = 'annual'; ui.year = 2026; renderApp(); };
+  }
+
+  function renderApp() {
+    if (!ui.user) return;
+    renderMonthStrip();
+    const periods = getActivePeriods();
+    const matrix = computeMatrix(periods);
+    const summary = computeSmartSummary(matrix);
+    document.getElementById('active-period-label').textContent = summary.periodLabel.length > 22 ? summary.periodLabel.slice(0, 20) + '…' : summary.periodLabel;
+    document.getElementById('sb-user-name').textContent = ui.user.name;
+    document.getElementById('sb-user-role').textContent = ROLE_LABELS[ui.user.role] || ui.user.role;
+
+    const root = document.getElementById('page-wrap');
+    if (ui.tab === 'home') renderHome(root, matrix, summary);
+    else if (ui.tab === 'ledger') renderLedger(root, matrix);
+    else if (ui.tab === 'entry') renderEntry(root);
+    else if (ui.tab === 'analytics') renderAnalytics(root, matrix, summary);
+    else if (ui.tab === 'more') renderMoreHub(root, matrix);
+    else if (ui.tab === 'reports') renderReports(root);
+    else if (ui.tab === 'importer') renderImporter(root);
+    else if (ui.tab === 'structure') renderStructure(root);
+    else if (ui.tab === 'users') renderUsers(root);
+  }
+
+  // ==================== VIEW 1: HOME (EXECUTIVE HERO + SMART SUMMARY) ====================
+  function renderHome(root, matrix, summary) {
+    const t = matrix.totals;
+    root.innerHTML = `
+      <section class="hero-card">
+        <div class="hero-top">
+          <div>
+            <div class="hero-kicker">
+              <span>إجمالي برنامج الصيانة الروتينية</span>
+              <span class="hero-gold-tag">${esc(summary.periodLabel)}</span>
+            </div>
+            <div class="hero-amount"><span class="num">${fmt(t.mainTotal)}</span><span class="hero-currency">ر.ي</span></div>
+            <div class="hero-sub">الشامل مع بدلات الإدارة العامة: <strong class="num" style="color:#F3CE82;">${fmt(t.progTotal)}</strong> ر.ي • ${summary.activeCount} مركزاً نشطاً</div>
+          </div>
+        </div>
+
+        <div class="hero-progress-wrap">
+          <div class="hero-progress-head">
+            <span>نسبة الصرف الفعلي من المعتمد</span>
+            <strong class="num">${t.disbursedPct}%</strong>
+          </div>
+          <div class="hero-progress-track"><div class="hero-progress-fill" style="width:${t.disbursedPct}%;"></div></div>
+        </div>
+
+        <div class="hero-metrics">
+          <div class="hm-item">
+            <div class="hm-label">المصروف الفعلي</div>
+            <div class="hm-val num">${fmt(t.disbursed)}</div>
+          </div>
+          <div class="hm-item">
+            <div class="hm-label">الرصيد المتبقي</div>
+            <div class="hm-val num" style="color:${t.reconBalance < 0 ? '#FCA5A5' : '#86EFAC'};">${fmt(t.reconBalance)}</div>
+          </div>
+          <div class="hm-item">
+            <div class="hm-label">الإنتاج الشهري</div>
+            <div class="hm-val num" style="color:#F3CE82;">${fmt(t.prodTotal)}</div>
+          </div>
+          <div class="hm-item">
+            <div class="hm-label">الديزل المقترح</div>
+            <div class="hm-val num">${fmt(t.dieselLiters)} <small style="font-size:10px;opacity:0.8;">لتر</small></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- QUICK ACTIONS -->
+      <section class="quick-actions no-print">
+        <button type="button" class="qa-btn" data-qa="entry">
+          <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></span>
+          <span class="qa-label">إضافة صرف / إنتاج</span>
+        </button>
+        <button type="button" class="qa-btn" data-qa="importer">
+          <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></span>
+          <span class="qa-label">استيراد Excel/PDF</span>
+        </button>
+        <button type="button" class="qa-btn" data-qa="reports">
+          <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg></span>
+          <span class="qa-label">التقارير والطباعة</span>
+        </button>
+        <button type="button" class="qa-btn" data-qa="analytics">
+          <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10M12 20V4M6 20v-6"/></svg></span>
+          <span class="qa-label">المقارنات والرسوم</span>
+        </button>
+      </section>
+
+      <!-- SMART DECISION-MAKER BRIEF -->
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">الخلاصة الذكية لمتخذي القرار</h2>
+          <div class="flex-gap no-print">
+            <button type="button" id="btn-share-brief" class="btn btn-sm btn-gold">مشاركة / نسخ</button>
+            <button type="button" id="btn-print-brief" class="btn btn-sm btn-primary">طباعة PDF</button>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="grid-2">
+            <div>
+              ${summary.insights.map(ins => `
+                <div class="insight-card ${ins.tone}">
+                  <div class="insight-t">${esc(ins.title)}</div>
+                  <div class="insight-d">${esc(ins.detail)}</div>
+                  <div class="insight-r">التوصية: ${esc(ins.rec)}</div>
+                </div>
+              `).join('')}
+            </div>
+            <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:14px;padding:14px;display:flex;flex-direction:column;justify-content:space-between;">
+              <div>
+                <div style="font-weight:800;font-size:13px;margin-bottom:8px;">المذكرة التنفيذية المختصرة</div>
+                <pre style="white-space:pre-wrap;font-family:inherit;font-size:12.5px;line-height:1.8;margin:0;">${esc(summary.narrative)}</pre>
+              </div>
+              <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+                <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ink-2);">أعلى 5 مراكز إنفاقاً (${summary.top5Share}%)</div>
+                ${summary.top5.map((r, i) => `
+                  <div class="flex-between" style="padding:4px 0;font-size:12.5px;border-bottom:1px dashed var(--border);">
+                    <span><strong>${i + 1}. ${esc(r.center.name)}</strong></span>
+                    <span class="num" style="font-weight:800;">${fmt(r.programTotal)} <small style="font-weight:400;">ر.ي</small></span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- HOME CHARTS -->
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-head"><h3 class="card-title">أعلى 8 مراكز — المصروف مقابل الإنتاج</h3><span class="badge b-neutral">ر.ي</span></div>
+          <div class="chart-box">
+            <canvas id="home-c1" class="chart-canvas" data-h="255"></canvas>
+            <div id="home-l1" class="chart-legend"></div>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h3 class="card-title">توزيع المصروفات حسب العهدة</h3><span class="badge b-gold">نسبة مئوية</span></div>
+          <div class="chart-box">
+            <canvas id="home-c2" class="chart-canvas" data-h="255"></canvas>
+            <div id="home-l2" class="chart-legend"></div>
+          </div>
+        </section>
+      </div>
+    `;
+
+    root.querySelectorAll('[data-qa]').forEach(b => b.onclick = () => switchTab(b.dataset.qa));
+    document.getElementById('btn-share-brief').onclick = () => shareOrCopy('الخلاصة التنفيذية — حسابات مراكز الصيانة', summary.narrative);
+    document.getElementById('btn-print-brief').onclick = () => printOrBridge('الملخص الذكي — حسابات مراكز الصيانة');
+
+    const top8 = [...matrix.rows].filter(r => r.center.section !== 'admin_extra' && r.programTotal > 0).sort((a, b) => b.programTotal - a.programTotal).slice(0, 8);
+    window.RMCharts.render(document.getElementById('home-c1'), {
+      type: 'bar', style: 'executive', labels: top8.map(r => r.center.name),
+      datasets: [{ label: 'المصروفات', data: top8.map(r => r.programTotal), color: '#0E322A' }, { label: 'الإنتاج الشهري', data: top8.map(r => r.productionTotal), color: '#C48B2E' }],
+      legendEl: document.getElementById('home-l1')
+    });
+    const cats = summary.progCats.filter(c => c.amount > 0);
+    window.RMCharts.render(document.getElementById('home-c2'), {
+      type: 'doughnut', style: 'executive', labels: cats.map(c => c.name),
+      datasets: [{ label: 'المصروف', data: cats.map(c => c.amount) }],
+      legendEl: document.getElementById('home-l2')
+    });
+  }
+
+  // ==================== VIEW 2: LEDGER (EXECUTIVE CARDS + FULL MATRIX) ====================
+  function renderLedger(root, matrix) {
+    const singleP = matrix.periods.length === 1 ? matrix.periods[0] : null;
+    const prog = db.categories.filter(c => c.group === 'program');
+    const supp = ui.showSupp ? db.categories.filter(c => c.group !== 'program') : [];
+    const rows = matrix.rows.filter(r =>
+      (ui.sectionFilter === 'all' || r.center.section === ui.sectionFilter) &&
+      (!ui.search || r.center.name.includes(ui.search.trim()))
+    );
+
+    root.innerHTML = `
+      <div class="card no-print" style="padding:12px 14px;">
+        <div class="flex-between">
+          <div class="segmented">
+            <button type="button" class="seg-btn ${ui.ledgerMode === 'cards' ? 'active' : ''}" data-lmode="cards">بطاقات المراكز (للهاتف)</button>
+            <button type="button" class="seg-btn ${ui.ledgerMode === 'table' ? 'active' : ''}" data-lmode="table">الجدول التفصيلي الكامل</button>
+          </div>
+          <div class="flex-gap">
+            ${ui.ledgerMode === 'table' && singleP && can('write') ? `
+              <button type="button" id="l-inline" class="btn btn-sm ${ui.inlineEdit ? 'btn-gold' : ''}">${ui.inlineEdit ? '✓ إدخال مباشر مُفعّل' : '✎ إدخال مباشر'}</button>
+            ` : ''}
+            <button type="button" id="l-csv" class="btn btn-sm btn-primary">تصدير Excel</button>
+          </div>
+        </div>
+        <div class="flex-gap" style="margin-top:10px;">
+          <input id="l-search" class="input" style="flex:1;min-width:170px;padding:8px 11px;" placeholder="بحث باسم المركز أو الفرع..." value="${esc(ui.search)}" />
+          <select id="l-sec" class="select" style="width:auto;padding:8px 11px;">
+            <option value="all" ${ui.sectionFilter === 'all' ? 'selected' : ''}>الكل (${matrix.rows.length})</option>
+            <option value="main" ${ui.sectionFilter === 'main' ? 'selected' : ''}>مراكز الصيانة</option>
+            <option value="procurement" ${ui.sectionFilter === 'procurement' ? 'selected' : ''}>مشتريات ومشاريع</option>
+            <option value="admin_extra" ${ui.sectionFilter === 'admin_extra' ? 'selected' : ''}>بدلات وإدارة عامة</option>
+          </select>
+        </div>
+      </div>
+
+      ${ui.ledgerMode === 'cards' ? `
+        <div class="center-cards-grid">
+          ${rows.map((r, idx) => {
+            const nonZeroCats = db.categories.filter(c => (r.vals[c.key] || 0) !== 0);
+            return `
+              <article class="center-card">
+                <div class="cc-head">
+                  <div class="flex-gap" style="align-items:flex-start;flex-wrap:nowrap;">
+                    <span class="cc-rank num">${esc(r.center.code || idx + 1)}</span>
+                    <div>
+                      <div class="cc-name">${esc(r.center.name)}</div>
+                      <div class="text-muted" style="font-size:11px;">${SEC_LABELS[r.center.section] || ''} ${r.center.policy === 'self' ? '• شراء ذاتي' : ''}</div>
+                    </div>
+                  </div>
+                  <div style="text-align:left;">
+                    <div class="cc-total num">${fmt(r.programTotal)}</div>
+                    <div class="text-muted" style="font-size:10.5px;">إجمالي المصروف</div>
+                  </div>
+                </div>
+
+                <div class="cc-chips">
+                  ${nonZeroCats.length ? nonZeroCats.map(c => `
+                    <button type="button" class="cc-chip" data-open-cell="${r.center.id}:${c.key}">
+                      <span>${esc(c.name)}:</span>
+                      <strong class="num">${fmt(r.vals[c.key])}</strong>
+                      ${r.counts[c.key] > 1 ? `<span class="cell-pill">${r.counts[c.key]}</span>` : ''}
+                    </button>
+                  `).join('') : '<span class="text-muted" style="font-size:11.5px;">لا توجد حركات صرف مسجلة</span>'}
+                </div>
+
+                <div class="cc-footer">
+                  <button type="button" class="btn btn-xs ${r.productionTotal > 0 ? 'btn-gold' : ''}" data-open-prod="${r.center.id}">
+                    الإنتاج: <span class="num">${fmt(r.productionTotal)}</span>
+                  </button>
+                  <div class="flex-gap">
+                    <button type="button" class="btn btn-xs" data-open-cell="${r.center.id}:work_custody">+ صرف</button>
+                    <button type="button" class="btn btn-xs btn-primary" data-view-center="${r.center.id}">ملف المركز</button>
+                  </div>
+                </div>
+              </article>
+            `;
+          }).join('')}
+        </div>
+      ` : `
+        <div class="card">
+          <div class="table-scroll">
+            <table class="ledger">
+              <thead>
+                <tr>
+                  <th>م</th>
+                  <th class="sticky-col">الفرع / المركز</th>
+                  ${prog.map(c => `<th>${esc(c.name)}</th>`).join('')}
+                  <th style="background:#081F1A;">إجمالي المصروف</th>
+                  <th class="th-gold">الإنتاج الشهري</th>
+                  <th class="th-gold">الصافي</th>
+                  <th class="th-gold">المصروف/الإنتاج</th>
+                  ${supp.map(c => `<th class="th-sub">${esc(c.name)}</th>`).join('')}
+                </tr>
+              </thead>
+              <tbody>
+                ${rows.map((r, i) => `
+                  <tr>
+                    <td class="num">${esc(r.center.code || i + 1)}</td>
+                    <td class="sticky-col"><strong style="cursor:pointer;color:var(--emerald-900);" data-view-center="${r.center.id}">${esc(r.center.name)}</strong></td>
+                    ${prog.map(c => {
+                      const v = r.vals[c.key] || 0, cnt = r.counts[c.key] || 0;
+                      if (ui.inlineEdit && singleP && can('write')) return `<td><input type="number" class="inline-num" data-in-tx="${r.center.id}:${c.key}" value="${v}" /></td>`;
+                      return `<td><button type="button" class="cell-btn" data-open-cell="${r.center.id}:${c.key}"><span class="num ${v === 0 ? 'cell-zero' : ''}">${fmt(v)}</span>${cnt > 1 ? `<span class="cell-pill">${cnt}</span>` : ''}</button></td>`;
+                    }).join('')}
+                    <td class="num" style="font-weight:800;background:var(--surface-2);">${fmt(r.programTotal)}</td>
+                    <td>${ui.inlineEdit && singleP && can('write')
+                      ? `<input type="number" class="inline-num" style="border-color:var(--gold);" data-in-pr="${r.center.id}" value="${r.productionTotal}" />`
+                      : `<button type="button" class="cell-btn" data-open-prod="${r.center.id}"><span class="num text-gold" style="font-weight:800;">${fmt(r.productionTotal)}</span></button>`}</td>
+                    <td class="num ${r.productionTotal > 0 ? (r.netBalance >= 0 ? 'text-success' : 'text-danger') : 'text-muted'}" style="font-weight:700;">${r.productionTotal > 0 ? fmt(r.netBalance) : '—'}</td>
+                    <td class="num">${r.ratio !== null ? `<span class="badge ${r.ratio <= 85 ? 'b-success' : 'b-danger'}">${r.ratio}%</span>` : '—'}</td>
+                    ${supp.map(c => {
+                      const v = r.vals[c.key] || 0;
+                      return `<td><button type="button" class="cell-btn" data-open-cell="${r.center.id}:${c.key}"><span class="num ${v === 0 ? 'cell-zero' : ''}">${fmt(v)}</span></button></td>`;
+                    }).join('')}
+                  </tr>
+                `).join('')}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td>—</td>
+                  <td class="sticky-col">الإجمالي العام</td>
+                  ${prog.map(c => `<td class="num">${fmt(matrix.totals.byCat[c.key] || 0)}</td>`).join('')}
+                  <td class="num">${fmt(matrix.totals.progTotal)}</td>
+                  <td class="num">${fmt(matrix.totals.prodTotal)}</td>
+                  <td class="num">${fmt(matrix.totals.netBalance)}</td>
+                  <td class="num">${matrix.totals.ratio !== null ? matrix.totals.ratio + '%' : '—'}</td>
+                  ${supp.map(c => `<td class="num">${fmt(matrix.totals.byCat[c.key] || 0)}</td>`).join('')}
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+      `}
+
+      <!-- RECONCILIATION CARD -->
+      <div class="card" style="margin-top:12px;">
+        <div class="card-head"><h3 class="card-title">التسوية المالية والملاحظات التنظيمية</h3></div>
+        <div class="card-body grid-2">
+          <div>
+            <div class="flex-between" style="padding:6px 0;border-bottom:1px solid var(--border);"><span>المبلغ بحسب الجدول (46 بنداً)</span><strong class="num">${fmt(matrix.totals.mainTotal)} ر.ي</strong></div>
+            <div class="flex-between" style="padding:6px 0;border-bottom:1px solid var(--border);">
+              <span>المبلغ المصروف فعلياً</span>
+              ${singleP && can('write') ? `<div class="flex-gap"><input id="recon-val" type="number" class="inline-num" style="width:125px;" value="${matrix.totals.disbursed}"/><button type="button" id="recon-save" class="btn btn-xs btn-primary">حفظ</button></div>` : `<strong class="num">${fmt(matrix.totals.disbursed)} ر.ي</strong>`}
+            </div>
+            <div class="flex-between" style="padding:6px 0;"><span>الرصيد</span><strong class="num ${matrix.totals.reconBalance < 0 ? 'text-danger' : 'text-success'}">${fmt(matrix.totals.reconBalance)} ر.ي</strong></div>
+          </div>
+          <div>
+            <div class="flex-between" style="margin-bottom:6px;"><strong style="font-size:12.5px;">الملاحظات التنظيمية</strong>${singleP && can('write') ? '<button type="button" id="note-save" class="btn btn-xs">حفظ</button>' : ''}</div>
+            <textarea id="period-note" class="textarea" rows="3" ${singleP && can('write') ? '' : 'readonly'}>${esc(singleP ? singleP.notes : matrix.periods.map(p => p.notes).filter(Boolean).join('\n'))}</textarea>
+          </div>
+        </div>
+      </div>
+    `;
+
+    root.querySelectorAll('[data-lmode]').forEach(b => b.onclick = () => { ui.ledgerMode = b.dataset.lmode; renderApp(); });
+    document.getElementById('l-search').oninput = e => { ui.search = e.target.value; renderApp(); };
+    document.getElementById('l-sec').onchange = e => { ui.sectionFilter = e.target.value; renderApp(); };
+    document.getElementById('l-csv').onclick = () => exportCsv(matrix);
+    const inBtn = document.getElementById('l-inline');
+    if (inBtn) inBtn.onclick = () => { ui.inlineEdit = !ui.inlineEdit; renderApp(); };
+
+    root.querySelectorAll('[data-open-cell]').forEach(b => b.onclick = () => { const [cid, k] = b.dataset.openCell.split(':'); openCellSheet(Number(cid), k); });
+    root.querySelectorAll('[data-open-prod]').forEach(b => b.onclick = () => openProdSheet(Number(b.dataset.openProd)));
+    root.querySelectorAll('[data-view-center]').forEach(b => b.onclick = () => { ui.centerViewId = Number(b.dataset.viewCenter); ui.analyticsSub = 'center'; switchTab('analytics'); });
+
+    root.querySelectorAll('[data-in-tx]').forEach(inp => inp.onchange = () => {
+      const [cid, k] = inp.dataset.inTx.split(':'), val = Number(inp.value || 0);
+      db.transactions = db.transactions.filter(t => !(t.periodId === singleP.id && t.centerId === Number(cid) && t.catKey === k));
+      if (val !== 0) db.transactions.unshift({ id: db.nextId++, periodId: singleP.id, centerId: Number(cid), catKey: k, amount: val, date: today(), time: nowTime(), desc: 'تعديل مباشر في الجدول', ref: '', user: ui.user.name });
+      logAudit(`تعديل مباشر في الجدول (${fmt(val)})`); saveDb(); toast('تم الحفظ المباشر'); renderApp();
+    });
+    root.querySelectorAll('[data-in-pr]').forEach(inp => inp.onchange = () => {
+      const cid = Number(inp.dataset.inPr), val = Number(inp.value || 0);
+      db.productions = db.productions.filter(x => !(x.periodId === singleP.id && x.centerId === cid));
+      if (val !== 0) db.productions.unshift({ id: db.nextId++, periodId: singleP.id, centerId: cid, amount: val, qty: 0, unit: 'م²', date: today(), time: nowTime(), desc: 'إنتاج شهري مباشر', user: ui.user.name });
+      saveDb(); toast('تم حفظ الإنتاج الشهري'); renderApp();
+    });
+
+    const rs = document.getElementById('recon-save');
+    if (rs && singleP) rs.onclick = () => { singleP.disbursed = Number(document.getElementById('recon-val').value || 0); saveDb(); toast('تم تحديث المبلغ المصروف'); renderApp(); };
+    const ns = document.getElementById('note-save');
+    if (ns && singleP) ns.onclick = () => { singleP.notes = document.getElementById('period-note').value; saveDb(); toast('تم حفظ الملاحظة'); };
+  }
+
+  // ==================== VIEW 3: STANDALONE ENTRY (VOUCHER & PRODUCTION) ====================
+  function renderEntry(root) {
+    const activePid = ui.periodId || db.periods[0]?.id;
+    const recent = db.transactions.slice(0, 20);
+    root.innerHTML = `
+      <div class="card">
+        <div class="card-head">
+          <div class="segmented" style="width:100%;display:grid;grid-template-columns:1fr 1fr;">
+            <button type="button" class="seg-btn ${ui.entryType === 'tx' ? 'active' : ''}" data-etype="tx">سند صرف عهدة مستقل</button>
+            <button type="button" class="seg-btn ${ui.entryType === 'prod' ? 'active' : ''}" data-etype="prod">تسجيل إنتاج شهري</button>
+          </div>
+        </div>
+        <div class="card-body">
+          ${!can('write') ? '<div class="insight-card warning">صلاحيتك الحالية للعرض فقط ولا تسمح بإضافة قيود.</div>' : ui.entryType === 'tx' ? `
+            <form id="e-tx-form">
+              <div class="grid-2">
+                <div class="field"><label>الفترة المالية</label><select id="et-p" class="select">${db.periods.map(p => `<option value="${p.id}" ${p.id === activePid ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></div>
+                <div class="field"><label>الفرع / المركز</label><select id="et-c" class="select">${db.centers.map(c => `<option value="${c.id}">${esc(c.code)} — ${esc(c.name)}</option>`).join('')}</select></div>
+              </div>
+              <div class="grid-2">
+                <div class="field"><label>نوع العهدة / بند الصرف</label><select id="et-k" class="select">${db.categories.map(c => `<option value="${c.key}">${esc(c.name)} (${esc(c.unit)})</option>`).join('')}</select></div>
+                <div class="field"><label>المبلغ</label><input id="et-a" type="number" step="any" class="input" required placeholder="مثال: 1500000" /></div>
+              </div>
+              <div class="grid-3">
+                <div class="field"><label>التاريخ</label><input id="et-d" type="date" class="input" value="${today()}" required /></div>
+                <div class="field"><label>الوقت</label><input id="et-t" type="time" class="input" value="${nowTime()}" required /></div>
+                <div class="field"><label>رقم السند / المرجع</label><input id="et-r" class="input" placeholder="اختياري" /></div>
+              </div>
+              <div class="field"><label>وصف المبلغ وتفاصيل الصرف</label><textarea id="et-desc" class="textarea" rows="3" required placeholder="اكتب وصف السند ليُحفظ مع الوقت والتاريخ..."></textarea></div>
+              <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;">حفظ سند الصرف وتوثيقه</button>
+            </form>
+          ` : `
+            <form id="e-pr-form">
+              <div class="grid-2">
+                <div class="field"><label>الفترة المالية</label><select id="ep-p" class="select">${db.periods.map(p => `<option value="${p.id}" ${p.id === activePid ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></div>
+                <div class="field"><label>الفرع / المركز</label><select id="ep-c" class="select">${db.centers.map(c => `<option value="${c.id}">${esc(c.code)} — ${esc(c.name)}</option>`).join('')}</select></div>
+              </div>
+              <div class="grid-3">
+                <div class="field"><label>قيمة الإنتاج الشهري (ر.ي)</label><input id="ep-a" type="number" step="any" class="input" required placeholder="قيمة المستخلص" /></div>
+                <div class="field"><label>الكمية</label><input id="ep-q" type="number" step="any" class="input" value="0" /></div>
+                <div class="field"><label>الوحدة</label><select id="ep-u" class="select"><option>م²</option><option>م³</option><option>طن</option><option>كم</option></select></div>
+              </div>
+              <div class="grid-2">
+                <div class="field"><label>التاريخ</label><input id="ep-d" type="date" class="input" value="${today()}" /></div>
+                <div class="field"><label>الوقت</label><input id="ep-t" type="time" class="input" value="${nowTime()}" /></div>
+              </div>
+              <div class="field"><label>وصف أعمال الإنتاج الشهري</label><textarea id="ep-desc" class="textarea" rows="3" required placeholder="أعمال السفلتة والترقيع والصيانة المنجزة..."></textarea></div>
+              <button type="submit" class="btn btn-gold" style="width:100%;padding:12px;">حفظ الإنتاج الشهري</button>
+            </form>
+          `}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3 class="card-title">أحدث الحركات الموثّقة بالتاريخ والوقت</h3></div>
+        <div class="card-body">
+          ${recent.map(t => {
+            const cn = db.centers.find(c => c.id === t.centerId)?.name || '—';
+            const kn = db.categories.find(c => c.key === t.catKey)?.name || t.catKey;
+            return `
+              <div class="flex-between" style="padding:9px 0;border-bottom:1px solid var(--border);font-size:12.5px;">
+                <div><strong>${esc(cn)}</strong> <span class="badge b-info">${esc(kn)}</span><div class="text-muted" style="font-size:11.5px;">${esc(t.desc)}</div></div>
+                <div style="text-align:left;"><strong class="num">${fmt(t.amount)}</strong><div class="text-muted num" style="font-size:10.5px;">${t.date} ${t.time}</div></div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+
+    root.querySelectorAll('[data-etype]').forEach(b => b.onclick = () => { ui.entryType = b.dataset.etype; renderApp(); });
+    const f1 = document.getElementById('e-tx-form');
+    if (f1) f1.onsubmit = e => {
+      e.preventDefault();
+      const amt = Number(document.getElementById('et-a').value);
+      db.transactions.unshift({
+        id: db.nextId++, periodId: Number(document.getElementById('et-p').value),
+        centerId: Number(document.getElementById('et-c').value), catKey: document.getElementById('et-k').value,
+        amount: amt, date: document.getElementById('et-d').value, time: document.getElementById('et-t').value,
+        ref: document.getElementById('et-r').value, desc: document.getElementById('et-desc').value, user: ui.user.name
+      });
+      logAudit(`إدخال سند صرف مستقل بمبلغ ${fmt(amt)}`); saveDb(); toast('تم حفظ السند وتوثيقه بنجاح'); renderApp();
+    };
+    const f2 = document.getElementById('e-pr-form');
+    if (f2) f2.onsubmit = e => {
+      e.preventDefault();
+      const amt = Number(document.getElementById('ep-a').value);
+      db.productions.unshift({
+        id: db.nextId++, periodId: Number(document.getElementById('ep-p').value),
+        centerId: Number(document.getElementById('ep-c').value), amount: amt,
+        qty: Number(document.getElementById('ep-q').value || 0), unit: document.getElementById('ep-u').value,
+        date: document.getElementById('ep-d').value, time: document.getElementById('ep-t').value,
+        desc: document.getElementById('ep-desc').value, user: ui.user.name
+      });
+      logAudit(`تسجيل إنتاج شهري بمبلغ ${fmt(amt)}`); saveDb(); toast('تم تسجيل الإنتاج الشهري'); renderApp();
+    };
+  }
+
+  // ==================== VIEW 4: ANALYTICS (COMPARISONS + CHARTS + CENTER VIEW) ====================
+  function renderAnalytics(root, matrix, summary) {
+    root.innerHTML = `
+      <div style="margin-bottom:12px;">
+        <div class="segmented" style="width:100%;display:grid;grid-template-columns:repeat(3,1fr);">
+          <button type="button" class="seg-btn ${ui.analyticsSub === 'compare' ? 'active' : ''}" data-asub="compare">المقارنات التحليلية</button>
+          <button type="button" class="seg-btn ${ui.analyticsSub === 'charts' ? 'active' : ''}" data-asub="charts">الرسوم المتعددة</button>
+          <button type="button" class="seg-btn ${ui.analyticsSub === 'center' ? 'active' : ''}" data-asub="center">ملف المركز</button>
+        </div>
+      </div>
+      <div id="an-stage"></div>
+    `;
+    root.querySelectorAll('[data-asub]').forEach(b => b.onclick = () => { ui.analyticsSub = b.dataset.asub; renderApp(); });
+
+    const stage = document.getElementById('an-stage');
+    if (ui.analyticsSub === 'compare') {
+      const sortedPeriods = [...db.periods].sort((a, b) => (a.year - b.year) || (a.month - b.month));
+      const buckets = [];
+      if (ui.cmpGran === 'monthly') {
+        sortedPeriods.forEach(p => buckets.push({ key: `M_${p.id}`, label: p.label, periods: [p] }));
+      } else if (ui.cmpGran === 'quarterly') {
+        const ys = [...new Set(sortedPeriods.map(p => p.year))];
+        ys.forEach(y => [1, 2, 3, 4].forEach(q => {
+          const ps = sortedPeriods.filter(p => p.year === y && p.month >= (q - 1) * 3 + 1 && p.month <= q * 3);
+          if (ps.length) buckets.push({ key: `Q${q}_${y}`, label: `الربع ${q} (${y})`, periods: ps });
+        }));
+      } else if (ui.cmpGran === 'semiannual') {
+        const ys = [...new Set(sortedPeriods.map(p => p.year))];
+        ys.forEach(y => [1, 2].forEach(h => {
+          const ps = sortedPeriods.filter(p => p.year === y && (h === 1 ? p.month <= 6 : p.month >= 7));
+          if (ps.length) buckets.push({ key: `H${h}_${y}`, label: `النصف ${h === 1 ? 'الأول' : 'الثاني'} (${y})`, periods: ps });
+        }));
+      } else {
+        const ys = [...new Set(sortedPeriods.map(p => p.year))];
+        ys.forEach(y => buckets.push({ key: `Y_${y}`, label: `السنة ${y}`, periods: sortedPeriods.filter(p => p.year === y) }));
+      }
+
+      const bucketMats = buckets.map(b => ({ ...b, mat: computeMatrix(b.periods, ui.cmpCenters) }));
+      const centerMap = new Map();
+      bucketMats.forEach(bm => {
+        bm.mat.rows.forEach(r => {
+          if (!centerMap.has(r.center.id)) centerMap.set(r.center.id, { center: r.center, byB: {}, totalExp: 0, totalProd: 0 });
+          const item = centerMap.get(r.center.id);
+          item.byB[bm.key] = { exp: r.programTotal, prod: r.productionTotal };
+          item.totalExp += r.programTotal;
+          item.totalProd += r.productionTotal;
+        });
+      });
+
+      const allCompRows = [...centerMap.values()]
+        .filter(x => x.totalExp > 0 || x.totalProd > 0)
+        .sort((a, b) => b.totalExp - a.totalExp);
+      const top = allCompRows.slice(0, 12);
+      const hasMulti = bucketMats.length >= 2;
+      const lastB = bucketMats[bucketMats.length - 1];
+      const prevB = hasMulti ? bucketMats[bucketMats.length - 2] : null;
+
+      stage.innerHTML = `
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">المقارنة التحليلية (${ui.cmpCenters.length ? ui.cmpCenters.length + ' مراكز محددة' : 'جميع المراكز'})</h2>
+            <div class="flex-gap">
+              <select id="cm-gran" class="select" style="width:auto;padding:6px 10px;">
+                <option value="monthly" ${ui.cmpGran === 'monthly' ? 'selected' : ''}>مقارنة شهرية</option>
+                <option value="quarterly" ${ui.cmpGran === 'quarterly' ? 'selected' : ''}>مقارنة ربع سنوية</option>
+                <option value="semiannual" ${ui.cmpGran === 'semiannual' ? 'selected' : ''}>مقارنة نصف سنوية</option>
+                <option value="annual" ${ui.cmpGran === 'annual' ? 'selected' : ''}>مقارنة سنوية</option>
+              </select>
+              <select id="cm-type" class="select" style="width:auto;padding:6px 10px;">
+                <option value="bar" ${ui.cmpChartType === 'bar' ? 'selected' : ''}>أعمدة مقارنة</option>
+                <option value="horizontalBar" ${ui.cmpChartType === 'horizontalBar' ? 'selected' : ''}>أعمدة أفقية</option>
+                <option value="line" ${ui.cmpChartType === 'line' ? 'selected' : ''}>خطي</option>
+                <option value="area" ${ui.cmpChartType === 'area' ? 'selected' : ''}>مساحي</option>
+                <option value="radar" ${ui.cmpChartType === 'radar' ? 'selected' : ''}>راداري</option>
+              </select>
+              <button type="button" id="cm-pick" class="btn btn-sm btn-primary">تحديد مراكز</button>
+            </div>
+          </div>
+
+          ${hasMulti ? `
+            <div class="card-body" style="padding-bottom:4px;">
+              <div class="grid-3">
+                <div class="insight-card"><div class="text-muted" style="font-size:11px;">إجمالي ${esc(prevB.label)}</div><strong class="num" style="font-size:17px;">${fmt(prevB.mat.totals.mainTotal)} ر.ي</strong></div>
+                <div class="insight-card"><div class="text-muted" style="font-size:11px;">إجمالي ${esc(lastB.label)}</div><strong class="num" style="font-size:17px;">${fmt(lastB.mat.totals.mainTotal)} ر.ي</strong></div>
+                ${(() => {
+                  const diff = lastB.mat.totals.mainTotal - prevB.mat.totals.mainTotal;
+                  const pct = prevB.mat.totals.mainTotal > 0 ? ((diff / prevB.mat.totals.mainTotal) * 100).toFixed(1) : '0.0';
+                  return `<div class="insight-card ${diff <= 0 ? 'success' : 'warning'}"><div class="text-muted" style="font-size:11px;">الفارق (${esc(lastB.label)} − ${esc(prevB.label)})</div><strong class="num ${diff <= 0 ? 'text-success' : 'text-danger'}" style="font-size:17px;">${fmt(diff)} ر.ي (\u2066${pct}%\u2069)</strong></div>`;
+                })()}
+              </div>
+            </div>
+          ` : ''}
+
+          <div class="chart-box">
+            <canvas id="an-cmp-c" class="chart-canvas" data-h="295"></canvas>
+            <div id="an-cmp-l" class="chart-legend"></div>
+          </div>
+          <div class="table-scroll" style="max-height:420px;">
+            <table class="ledger">
+              <thead>
+                <tr>
+                  <th class="sticky-col">الفرع / المركز</th>
+                  ${bucketMats.map(b => `<th>${esc(b.label)}</th>`).join('')}
+                  ${hasMulti ? '<th>الفارق (ر.ي)</th><th>التغير %</th>' : ''}
+                  <th style="background:#081F1A;">الإجمالي التراكمي</th>
+                  <th class="th-gold">الإنتاج</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${allCompRows.map(r => {
+                  const prevV = prevB ? (r.byB[prevB.key]?.exp || 0) : 0;
+                  const lastV = lastB ? (r.byB[lastB.key]?.exp || 0) : 0;
+                  const diff = lastV - prevV;
+                  const pct = prevV > 0 ? ((diff / prevV) * 100).toFixed(1) : (lastV > 0 ? '+100' : '0.0');
+                  return `
+                    <tr>
+                      <td class="sticky-col"><strong>${esc(r.center.name)}</strong></td>
+                      ${bucketMats.map(b => `<td class="num">${fmt(r.byB[b.key]?.exp || 0)}</td>`).join('')}
+                      ${hasMulti ? `<td class="num ${diff <= 0 ? 'text-success' : 'text-danger'}" style="font-weight:700;">${fmt(diff)}</td><td class="num"><span class="badge ${diff <= 0 ? 'b-success' : 'b-warning'}">${pct}%</span></td>` : ''}
+                      <td class="num" style="font-weight:800;background:var(--surface-2);">${fmt(r.totalExp)}</td>
+                      <td class="num text-gold" style="font-weight:700;">${fmt(r.totalProd)}</td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+      document.getElementById('cm-gran').onchange = e => { ui.cmpGran = e.target.value; renderApp(); };
+      document.getElementById('cm-type').onchange = e => { ui.cmpChartType = e.target.value; renderApp(); };
+      document.getElementById('cm-pick').onclick = () => {
+        openSheet('اختيار مراكز محددة للمقارنة', `
+          <div class="flex-between" style="margin-bottom:10px;">
+            <button type="button" id="pk-clear" class="btn btn-xs">الكل (إلغاء التحديد)</button>
+            <button type="button" id="pk-apply" class="btn btn-sm btn-primary">تطبيق المقارنة</button>
+          </div>
+          <div class="grid-2">${db.centers.map(c => `<label style="display:flex;align-items:center;gap:7px;padding:5px 0;"><input type="checkbox" class="pk-c" value="${c.id}" ${ui.cmpCenters.includes(c.id) ? 'checked' : ''}/><span>${esc(c.name)}</span></label>`).join('')}</div>
+        `);
+        document.getElementById('pk-clear').onclick = () => document.querySelectorAll('.pk-c').forEach(x => x.checked = false);
+        document.getElementById('pk-apply').onclick = () => { ui.cmpCenters = [...document.querySelectorAll('.pk-c:checked')].map(x => Number(x.value)); closeSheet(); renderApp(); };
+      };
+
+      const chartDatasets = hasMulti
+        ? bucketMats.map((bm, i) => ({
+            label: bm.label,
+            data: top.map(r => r.byB[bm.key]?.exp || 0),
+            color: ['#C48B2E', '#0E322A', '#1D7A5F', '#2B5B84'][i % 4]
+          }))
+        : [
+            { label: 'المصروفات', data: top.map(r => r.totalExp), color: '#0E322A' },
+            { label: 'الإنتاج الشهري', data: top.map(r => r.totalProd), color: '#C48B2E' }
+          ];
+
+      window.RMCharts.render(document.getElementById('an-cmp-c'), {
+        type: ui.cmpChartType, style: 'executive', labels: top.map(r => r.center.name),
+        datasets: chartDatasets,
+        legendEl: document.getElementById('an-cmp-l')
+      });
+    } else if (ui.analyticsSub === 'charts') {
+      stage.innerHTML = `
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">استوديو الرسوم البيانية (7 أشكال × 4 أنماط)</h2>
+            <button type="button" id="ch-save-png" class="btn btn-sm btn-gold">حفظ كصورة PNG</button>
+          </div>
+          <div class="card-body">
+            <div class="grid-3" style="margin-bottom:10px;">
+              <select id="ch-ds" class="select">
+                <option value="top_centers" ${ui.chartDataset === 'top_centers' ? 'selected' : ''}>أعلى 12 مركزاً</option>
+                <option value="exp_vs_prod" ${ui.chartDataset === 'exp_vs_prod' ? 'selected' : ''}>المصروفات مقابل الإنتاج</option>
+                <option value="stacked" ${ui.chartDataset === 'stacked' ? 'selected' : ''}>مكونات العهد للمراكز</option>
+                <option value="categories" ${ui.chartDataset === 'categories' ? 'selected' : ''}>توزيع بنود الصرف</option>
+              </select>
+              <select id="ch-tp" class="select">
+                <option value="bar" ${ui.chartType === 'bar' ? 'selected' : ''}>أعمدة رأسية</option>
+                <option value="horizontalBar" ${ui.chartType === 'horizontalBar' ? 'selected' : ''}>أعمدة أفقية</option>
+                <option value="stackedBar" ${ui.chartType === 'stackedBar' ? 'selected' : ''}>أعمدة مكدسة</option>
+                <option value="line" ${ui.chartType === 'line' ? 'selected' : ''}>خطي</option>
+                <option value="area" ${ui.chartType === 'area' ? 'selected' : ''}>مساحي</option>
+                <option value="doughnut" ${ui.chartType === 'doughnut' ? 'selected' : ''}>دائري / حلقي</option>
+                <option value="radar" ${ui.chartType === 'radar' ? 'selected' : ''}>راداري</option>
+              </select>
+              <select id="ch-st" class="select">
+                ${Object.entries(window.RMCharts.PALETTES).map(([k, p]) => `<option value="${k}" ${ui.chartStyle === k ? 'selected' : ''}>نمط: ${p.name}</option>`).join('')}
+              </select>
+            </div>
+            <canvas id="st-canvas" class="chart-canvas" data-h="330"></canvas>
+            <div id="st-legend" class="chart-legend"></div>
+          </div>
+        </div>
+      `;
+      document.getElementById('ch-ds').onchange = e => { ui.chartDataset = e.target.value; renderApp(); };
+      document.getElementById('ch-tp').onchange = e => { ui.chartType = e.target.value; renderApp(); };
+      document.getElementById('ch-st').onchange = e => { ui.chartStyle = e.target.value; renderApp(); };
+      const top = [...matrix.rows].filter(r => r.center.section !== 'admin_extra' && r.programTotal > 0).sort((a, b) => b.programTotal - a.programTotal);
+      let labels = [], datasets = [];
+      if (ui.chartDataset === 'top_centers') { const s = top.slice(0, 12); labels = s.map(r => r.center.name); datasets = [{ label: 'المصروفات', data: s.map(r => r.programTotal) }]; }
+      else if (ui.chartDataset === 'exp_vs_prod') { const s = top.slice(0, 10); labels = s.map(r => r.center.name); datasets = [{ label: 'المصروفات', data: s.map(r => r.programTotal) }, { label: 'الإنتاج الشهري', data: s.map(r => r.productionTotal) }]; }
+      else if (ui.chartDataset === 'stacked') { const s = top.slice(0, 10); labels = s.map(r => r.center.name); datasets = db.categories.filter(c => c.group === 'program' && (matrix.totals.byCat[c.key] || 0) > 0).map(c => ({ label: c.name, data: s.map(r => r.vals[c.key] || 0) })); }
+      else { const cs = summary.progCats.filter(c => c.amount > 0); labels = cs.map(c => c.name); datasets = [{ label: 'البند', data: cs.map(c => c.amount) }]; }
+      const cv = document.getElementById('st-canvas');
+      window.RMCharts.render(cv, { type: ui.chartType, style: ui.chartStyle, labels, datasets, legendEl: document.getElementById('st-legend') });
+      document.getElementById('ch-save-png').onclick = () => {
+        const b64 = cv.toDataURL('image/png').split(',')[1];
+        downloadOrBridge(`chart_${ui.chartDataset}_${today()}.png`, 'image/png', b64, true);
+      };
+    } else {
+      const center = db.centers.find(c => c.id === ui.centerViewId) || db.centers[0];
+      const txs = db.transactions.filter(t => t.centerId === center.id);
+      const prods = db.productions.filter(p => p.centerId === center.id);
+      const progKeys = new Set(db.categories.filter(c => c.group === 'program').map(c => c.key));
+      const exp = txs.filter(t => progKeys.has(t.catKey)).reduce((s, t) => s + t.amount, 0);
+      const prod = prods.reduce((s, p) => s + p.amount, 0);
+
+      stage.innerHTML = `
+        <div class="card">
+          <div class="card-head">
+            <select id="cv-sel" class="select" style="max-width:260px;font-weight:800;">
+              ${db.centers.map(c => `<option value="${c.id}" ${c.id === center.id ? 'selected' : ''}>${esc(c.code)} — ${esc(c.name)}</option>`).join('')}
+            </select>
+            <div class="flex-gap">
+              <button type="button" id="cv-add-tx" class="btn btn-xs btn-primary">+ دفعة صرف</button>
+              <button type="button" id="cv-add-pr" class="btn btn-xs btn-gold">+ إنتاج شهري</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="grid-3" style="margin-bottom:14px;">
+              <div class="insight-card"><div class="text-muted" style="font-size:11.5px;">إجمالي المصروفات</div><strong class="num" style="font-size:18px;">${fmt(exp)} ر.ي</strong></div>
+              <div class="insight-card"><div class="text-muted" style="font-size:11.5px;">إجمالي الإنتاج</div><strong class="num text-gold" style="font-size:18px;">${fmt(prod)} ر.ي</strong></div>
+              <div class="insight-card"><div class="text-muted" style="font-size:11.5px;">عدد الدفعات الموثقة</div><strong class="num" style="font-size:18px;">${txs.length}</strong></div>
+            </div>
+            ${txs.map(t => `
+              <div class="flex-between" style="padding:9px 0;border-bottom:1px solid var(--border);font-size:12.5px;">
+                <div><span class="badge b-info">${esc(db.categories.find(c => c.key === t.catKey)?.name || t.catKey)}</span> <div style="margin-top:3px;">${esc(t.desc)}</div></div>
+                <div style="text-align:left;"><strong class="num">${fmt(t.amount)}</strong><div class="text-muted num" style="font-size:10.5px;">${t.date} • ${t.time}</div></div>
+              </div>
+            `).join('') || '<p class="text-muted">لا توجد حركات مسجلة لهذا المركز.</p>'}
+          </div>
+        </div>
+      `;
+      document.getElementById('cv-sel').onchange = e => { ui.centerViewId = Number(e.target.value); renderApp(); };
+      document.getElementById('cv-add-tx').onclick = () => openCellSheet(center.id, 'work_custody');
+      document.getElementById('cv-add-pr').onclick = () => openProdSheet(center.id);
+    }
+  }
+
+  // ==================== VIEW 5: MORE HUB (MOBILE TOOLS & ADMIN) ====================
+  function renderMoreHub(root, matrix) {
+    root.innerHTML = `
+      <div class="hub-grid">
+        <button type="button" class="hub-tile" data-go="reports">
+          <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg></span>
+          <div><div class="hub-tile-title">التقارير الدورية والطباعة PDF</div><div class="hub-tile-sub">تقارير شهرية، ربع سنوية، نصف سنوية، وسنوية</div></div>
+        </button>
+        <button type="button" class="hub-tile" data-go="importer">
+          <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></span>
+          <div><div class="hub-tile-title">استيراد Excel / Word / PDF</div><div class="hub-tile-sub">قراءة الملفات وتفكيك المعادلات تلقائياً</div></div>
+        </button>
+        <button type="button" class="hub-tile" data-go="structure">
+          <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg></span>
+          <div><div class="hub-tile-title">المراكز والفترات والبنود</div><div class="hub-tile-sub">إضافة/حذف مركز، شهر/سنة، أو بند صرف</div></div>
+        </button>
+        <button type="button" class="hub-tile" data-go="users">
+          <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></span>
+          <div><div class="hub-tile-title">المستخدمون وسجل التدقيق</div><div class="hub-tile-sub">إدارة الصلاحيات ومراقبة سجل الأمان</div></div>
+        </button>
+        <button type="button" class="hub-tile" id="hub-backup">
+          <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>
+          <div><div class="hub-tile-title">نسخة احتياطية كاملة (JSON)</div><div class="hub-tile-sub">حفظ قاعدة البيانات أو مشاركتها بأمان</div></div>
+        </button>
+        <label class="hub-tile" style="cursor:pointer;">
+          <input id="hub-restore" type="file" accept=".json" class="hidden" />
+          <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></span>
+          <div><div class="hub-tile-title">استعادة نسخة احتياطية</div><div class="hub-tile-sub">استرجاع البيانات من ملف JSON محفوظ</div></div>
+        </label>
+      </div>
+    `;
+    root.querySelectorAll('[data-go]').forEach(b => b.onclick = () => switchTab(b.dataset.go));
+    document.getElementById('hub-backup').onclick = () => {
+      downloadOrBridge(`road_maintenance_backup_${today()}.json`, 'application/json', JSON.stringify(db, null, 2), false);
+    };
+    document.getElementById('hub-restore').onchange = async e => {
+      const f = e.target.files[0]; if (!f) return;
+      try {
+        const parsed = JSON.parse(await f.text());
+        if (!parsed.centers || !parsed.periods) throw new Error('ملف نسخة احتياطية غير صالح');
+        db = parsed; saveDb(); toast('تمت استعادة النسخة الاحتياطية بنجاح'); renderApp();
+      } catch (err) { toast(err.message, 'error'); }
+    };
+  }
+
+  // ==================== VIEW 6: PERIODIC REPORTS ====================
+  function renderReports(root) {
+    const periods = getPeriodsBy(ui.repGran, ui.repYear, ui.repBucket, ui.repGran === 'monthly' ? db.periods.find(p => p.year === ui.repYear && p.month === ui.repBucket)?.id : null);
+    const matrix = computeMatrix(periods);
+    const summary = computeSmartSummary(matrix);
+    const prog = db.categories.filter(c => c.group === 'program');
+    const years = [...new Set(db.periods.map(p => p.year))].sort((a, b) => b - a);
+
+    root.innerHTML = `
+      <div class="card no-print">
+        <div class="card-head">
+          <h2 class="card-title">إعداد التقارير الدورية الرسمية</h2>
+          <div class="flex-gap">
+            <button type="button" id="rp-print" class="btn btn-sm btn-primary">طباعة / حفظ PDF</button>
+            <button type="button" id="rp-csv" class="btn btn-sm btn-gold">تصدير Excel</button>
+          </div>
+        </div>
+        <div class="card-body grid-3">
+          <select id="rp-gran" class="select">
+            <option value="monthly" ${ui.repGran === 'monthly' ? 'selected' : ''}>تقرير شهري</option>
+            <option value="quarterly" ${ui.repGran === 'quarterly' ? 'selected' : ''}>تقرير ربع سنوي</option>
+            <option value="semiannual" ${ui.repGran === 'semiannual' ? 'selected' : ''}>تقرير نصف سنوي</option>
+            <option value="annual" ${ui.repGran === 'annual' ? 'selected' : ''}>تقرير سنوي</option>
+          </select>
+          <select id="rp-yr" class="select">${years.map(y => `<option value="${y}" ${y === ui.repYear ? 'selected' : ''}>سنة ${y}</option>`).join('')}</select>
+          <select id="rp-tpl" class="select">
+            <option value="full_sheet" ${ui.repTemplate === 'full_sheet' ? 'selected' : ''}>كشف العهد والمصروفات الشامل</option>
+            <option value="prod_eff" ${ui.repTemplate === 'prod_eff' ? 'selected' : ''}>مقارنة الإنتاج بالمصروفات</option>
+            <option value="executive" ${ui.repTemplate === 'executive' ? 'selected' : ''}>التقرير التنفيذي لمتخذي القرار</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-body">
+          <div class="flex-between" style="border-bottom:2px solid var(--emerald-900);padding-bottom:10px;margin-bottom:14px;">
+            <div>
+              <h2 style="margin:0;font-size:16.5px;">كشف وتقرير حسابات مراكز الصيانة</h2>
+              <div class="text-muted" style="font-size:12px;">الفترة: ${esc(summary.periodLabel)} • تاريخ الإصدار: ${today()}</div>
+            </div>
+            <div style="text-align:left;font-size:12px;">
+              <div>المُصدر: <strong>${esc(ui.user.name)}</strong></div>
+              <div>الإجمالي المعتمد: <strong class="num">${fmt(matrix.totals.mainTotal)} ر.ي</strong></div>
+            </div>
+          </div>
+
+          ${ui.repTemplate === 'executive' ? `
+            <pre style="white-space:pre-wrap;font-family:inherit;line-height:1.9;background:var(--surface-2);padding:14px;border-radius:12px;border:1px solid var(--border);">${esc(summary.narrative)}</pre>
+          ` : `
+            <div class="table-scroll" style="max-height:none;">
+              <table class="ledger">
+                <thead>
+                  <tr><th>م</th><th>المركز</th>${ui.repTemplate === 'full_sheet' ? prog.map(c => `<th>${esc(c.name)}</th>`).join('') : ''}<th>إجمالي المصروف</th><th class="th-gold">الإنتاج الشهري</th><th>الصافي</th></tr>
+                </thead>
+                <tbody>
+                  ${matrix.rows.map((r, i) => `
+                    <tr>
+                      <td class="num">${esc(r.center.code || i + 1)}</td>
+                      <td><strong>${esc(r.center.name)}</strong></td>
+                      ${ui.repTemplate === 'full_sheet' ? prog.map(c => `<td class="num">${fmt(r.vals[c.key] || 0)}</td>`).join('') : ''}
+                      <td class="num" style="font-weight:800;">${fmt(r.programTotal)}</td>
+                      <td class="num">${fmt(r.productionTotal)}</td>
+                      <td class="num">${fmt(r.netBalance)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+      </div>
+    `;
+    document.getElementById('rp-gran').onchange = e => { ui.repGran = e.target.value; renderApp(); };
+    document.getElementById('rp-yr').onchange = e => { ui.repYear = Number(e.target.value); renderApp(); };
+    document.getElementById('rp-tpl').onchange = e => { ui.repTemplate = e.target.value; renderApp(); };
+    document.getElementById('rp-print').onclick = () => printOrBridge(`تقرير ${summary.periodLabel}`);
+    document.getElementById('rp-csv').onclick = () => exportCsv(matrix);
+  }
+
+  // ==================== VIEW 7: SMART IMPORTER ====================
+  function renderImporter(root) {
+    const p = ui.importPreview;
+    root.innerHTML = `
+      <div class="card">
+        <div class="card-head"><h2 class="card-title">المستورد الذكي للملفات (Excel / Word / PDF / CSV)</h2></div>
+        <div class="card-body">
+          ${!can('import') ? '<div class="insight-card warning">صلاحيتك لا تسمح باستيراد الملفات.</div>' : `
+            <label class="dropzone">
+              <input id="imp-in" type="file" accept=".xlsx,.docx,.pdf,.csv,.tsv,.txt" class="hidden" />
+              <div style="font-size:30px;margin-bottom:6px;">📂</div>
+              <div style="font-weight:800;font-size:14.5px;margin-bottom:4px;">اضغط لاختيار ملف من الهاتف (Excel / Word / PDF / CSV)</div>
+              <div class="text-muted" style="font-size:12px;">يقرأ الأعمدة العربية ويفكّك معادلات الجمع تلقائياً إلى دفعات مستقلة بدقة عالية</div>
+            </label>
+          `}
+        </div>
+      </div>
+
+      ${p ? `
+        <div class="card">
+          <div class="card-head">
+            <div><strong style="font-size:14px;">معاينة: ${esc(p.filename)}</strong><div class="text-muted" style="font-size:11.5px;">تم استخراج ${p.records.length} مركزاً</div></div>
+            <div class="flex-gap">
+              <select id="imp-pid" class="select" style="width:auto;padding:6px 10px;">${db.periods.map(x => `<option value="${x.id}">${esc(x.label)}</option>`).join('')}</select>
+              <button type="button" id="imp-go" class="btn btn-sm btn-primary">اعتماد وتفريغ البيانات</button>
+              <button type="button" id="imp-cancel" class="btn btn-sm">إلغاء</button>
+            </div>
+          </div>
+          <div class="table-scroll" style="max-height:360px;">
+            <table class="ledger">
+              <thead><tr><th>المركز</th><th>الحالة</th><th>الدفعات</th><th>إجمالي المصروف</th><th>الإنتاج</th></tr></thead>
+              <tbody>
+                ${p.records.map(r => `<tr><td><strong>${esc(r.centerName)}</strong></td><td>${r.centerId ? '<span class="badge b-success">مطابق</span>' : '<span class="badge b-warning">مركز جديد</span>'}</td><td class="num">${r.entries}</td><td class="num" style="font-weight:800;">${fmt(r.total)}</td><td class="num">${fmt(r.prod)}</td></tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ''}
+    `;
+
+    const inp = document.getElementById('imp-in');
+    if (inp) inp.onchange = async e => {
+      const f = e.target.files[0]; if (!f) return;
+      toast('جارٍ قراءة وتحليل الملف...');
+      try {
+        ui.importPreview = await window.RMImporter.parseFile(f, db.categories, db.centers);
+        toast(`تم استخراج ${ui.importPreview.records.length} مركزاً بنجاح`);
+        renderApp();
+      } catch (err) { toast('خطأ في قراءة الملف: ' + err.message, 'error'); }
+    };
+    const go = document.getElementById('imp-go');
+    if (go && p) go.onclick = () => {
+      const pid = Number(document.getElementById('imp-pid').value);
+      let cnt = 0;
+      for (const r of p.records) {
+        let cid = r.centerId;
+        if (!cid) { cid = db.nextId++; db.centers.push({ id: cid, code: String(db.centers.length + 1), name: r.centerName, section: 'main', policy: 'central', desc: '' }); }
+        for (const [k, item] of Object.entries(r.values)) {
+          item.parts.forEach((amt, idx) => {
+            db.transactions.unshift({ id: db.nextId++, periodId: pid, centerId: cid, catKey: k, amount: amt, date: today(), time: nowTime(), ref: 'IMP', desc: `مستورد من ${p.filename} (${idx + 1})`, user: ui.user.name });
+            cnt++;
+          });
+        }
+        if (r.prod > 0) db.productions.unshift({ id: db.nextId++, periodId: pid, centerId: cid, amount: r.prod, qty: 0, unit: 'م²', date: today(), time: nowTime(), desc: `إنتاج مستورد من ${p.filename}`, user: ui.user.name });
+      }
+      logAudit(`استيراد ملف ${p.filename} (${cnt} حركة)`);
+      ui.importPreview = null; saveDb(); toast(`تم تفريغ ${cnt} حركة في النظام بنجاح`); renderApp();
+    };
+    const cancel = document.getElementById('imp-cancel');
+    if (cancel) cancel.onclick = () => { ui.importPreview = null; renderApp(); };
+  }
+
+  // ==================== VIEW 8: STRUCTURE (CENTERS, PERIODS, CATEGORIES) ====================
+  function renderStructure(root) {
+    const ed = can('structure');
+    root.innerHTML = `
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-head"><h3 class="card-title">الفترات والسنوات (${db.periods.length})</h3></div>
+          <div class="card-body">
+            ${ed ? `
+              <form id="f-np" style="margin-bottom:10px;">
+                <div class="flex-gap" style="margin-bottom:7px;">
+                  <input id="np-y" type="number" class="input" style="width:90px;padding:7px;" value="${ui.year + 1}" />
+                  <input id="np-m" type="number" min="1" max="12" class="input" style="width:70px;padding:7px;" value="1" />
+                  <button type="submit" class="btn btn-xs btn-primary">+ شهر</button>
+                  <button type="button" id="np-yr" class="btn btn-xs btn-gold">+ سنة كاملة</button>
+                </div>
+              </form>
+            ` : ''}
+            <div style="max-height:280px;overflow-y:auto;">
+              ${db.periods.map(p => `<div class="flex-between" style="padding:7px 0;border-bottom:1px solid var(--border);"><strong>${esc(p.label)}</strong>${can('delete') && db.periods.length > 1 ? `<button type="button" class="btn btn-xs btn-danger" data-dp="${p.id}">حذف</button>` : ''}</div>`).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3 class="card-title">بنود الصرف والعهد (${db.categories.length})</h3></div>
+          <div class="card-body">
+            ${ed ? `
+              <form id="f-nk" class="flex-gap" style="margin-bottom:10px;">
+                <input id="nk-name" class="input" style="flex:1;padding:7px;" required placeholder="اسم بند صرف جديد..." />
+                <button type="submit" class="btn btn-xs btn-primary">+ إضافة</button>
+              </form>
+            ` : ''}
+            <div style="max-height:280px;overflow-y:auto;">
+              ${db.categories.map(c => `<div class="flex-between" style="padding:7px 0;border-bottom:1px solid var(--border);"><div><strong>${esc(c.name)}</strong><div class="text-muted" style="font-size:10.5px;">${c.group === 'program' ? 'ضمن البرنامج' : 'مساند'} (${esc(c.unit)})</div></div>${can('delete') ? `<button type="button" class="btn btn-xs btn-danger" data-dk="${c.key}">حذف</button>` : ''}</div>`).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3 class="card-title">الفروع والمراكز (${db.centers.length})</h3></div>
+          <div class="card-body">
+            ${ed ? `
+              <form id="f-nc" class="flex-gap" style="margin-bottom:10px;">
+                <input id="nc-name" class="input" style="flex:1;padding:7px;" required placeholder="اسم مركز / فرع جديد..." />
+                <button type="submit" class="btn btn-xs btn-primary">+ إضافة</button>
+              </form>
+            ` : ''}
+            <div style="max-height:280px;overflow-y:auto;">
+              ${db.centers.map(c => `<div class="flex-between" style="padding:7px 0;border-bottom:1px solid var(--border);"><span><strong>${esc(c.name)}</strong></span>${can('delete') ? `<button type="button" class="btn btn-xs btn-danger" data-dc="${c.id}">حذف</button>` : ''}</div>`).join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    const fnp = document.getElementById('f-np');
+    if (fnp) fnp.onsubmit = e => {
+      e.preventDefault();
+      const y = Number(document.getElementById('np-y').value), m = Number(document.getElementById('np-m').value);
+      if (!db.periods.some(p => p.year === y && p.month === m)) {
+        db.periods.unshift({ id: db.nextId++, year: y, month: m, label: `${ARABIC_MONTHS[m]} ${y}`, disbursed: 0, dieselPrice: 475, notes: '' });
+        logAudit(`إضافة فترة ${ARABIC_MONTHS[m]} ${y}`); saveDb(); toast('تمت إضافة الشهر'); renderApp();
+      }
+    };
+    const nyr = document.getElementById('np-yr');
+    if (nyr) nyr.onclick = () => {
+      const y = Number(document.getElementById('np-y').value);
+      for (let m = 12; m >= 1; m--) if (!db.periods.some(p => p.year === y && p.month === m)) db.periods.unshift({ id: db.nextId++, year: y, month: m, label: `${ARABIC_MONTHS[m]} ${y}`, disbursed: 0, dieselPrice: 475, notes: '' });
+      logAudit(`إضافة سنة كاملة ${y}`); saveDb(); toast(`تمت إضافة سنة ${y} كاملة`); renderApp();
+    };
+    const fnk = document.getElementById('f-nk');
+    if (fnk) fnk.onsubmit = e => {
+      e.preventDefault();
+      const name = document.getElementById('nk-name').value.trim();
+      db.categories.push({ id: db.nextId++, key: 'cat_' + Date.now(), name, group: 'program', unit: 'ر.ي', desc: '' });
+      logAudit(`إضافة بند صرف: ${name}`); saveDb(); toast('تمت إضافة البند'); renderApp();
+    };
+    const fnc = document.getElementById('f-nc');
+    if (fnc) fnc.onsubmit = e => {
+      e.preventDefault();
+      const name = document.getElementById('nc-name').value.trim();
+      db.centers.push({ id: db.nextId++, code: String(db.centers.length + 1), name, section: 'main', policy: 'central', desc: '' });
+      logAudit(`إضافة مركز: ${name}`); saveDb(); toast('تمت إضافة المركز'); renderApp();
+    };
+    root.querySelectorAll('[data-dp]').forEach(b => b.onclick = () => { db.periods = db.periods.filter(x => x.id !== Number(b.dataset.dp)); ui.periodId = db.periods[0]?.id; saveDb(); renderApp(); });
+    root.querySelectorAll('[data-dk]').forEach(b => b.onclick = () => { db.categories = db.categories.filter(x => x.key !== b.dataset.dk); saveDb(); renderApp(); });
+    root.querySelectorAll('[data-dc]').forEach(b => b.onclick = () => { db.centers = db.centers.filter(x => x.id !== Number(b.dataset.dc)); saveDb(); renderApp(); });
+  }
+
+  // ==================== VIEW 9: USERS & AUDIT LOG ====================
+  function renderUsers(root) {
+    root.innerHTML = `
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">إدارة المستخدمين والصلاحيات (${db.users.length})</h2></div>
+          <div class="card-body">
+            ${can('users') ? `
+              <form id="f-nu" style="margin-bottom:12px;padding:10px;border-radius:12px;background:var(--surface-2);border:1px solid var(--border);">
+                <div class="grid-2">
+                  <div class="field"><label>اسم المستخدم</label><input id="nu-u" class="input" required placeholder="مثال: ahmed" /></div>
+                  <div class="field"><label>الاسم الكامل</label><input id="nu-n" class="input" required placeholder="الاسم الكامل" /></div>
+                </div>
+                <div class="grid-2">
+                  <div class="field"><label>كلمة المرور</label><input id="nu-p" type="password" class="input" required placeholder="••••••" /></div>
+                  <div class="field"><label>الصلاحية</label><select id="nu-r" class="select"><option value="admin">مدير النظام</option><option value="accountant">محاسب رئيسي</option><option value="data_entry">مدخل بيانات</option><option value="viewer">متخذ قرار</option></select></div>
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm" style="width:100%;">+ إضافة مستخدم</button>
+              </form>
+            ` : '<div class="insight-card info">إدارة المستخدمين متاحة لمدير النظام فقط.</div>'}
+            ${db.users.map(u => `
+              <div class="flex-between" style="padding:8px 0;border-bottom:1px solid var(--border);">
+                <div><strong>${esc(u.name)}</strong> <span class="badge b-info">${ROLE_LABELS[u.role] || u.role}</span><div class="text-muted num" style="font-size:11px;">@${esc(u.username)}</div></div>
+                ${can('users') && u.id !== ui.user.id ? `<button type="button" class="btn btn-xs btn-danger" data-du="${u.id}">حذف</button>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3 class="card-title">سجل التدقيق والأمان (${db.audit.length})</h3></div>
+          <div class="card-body" style="max-height:420px;overflow-y:auto;">
+            ${db.audit.map(a => `
+              <div style="padding:7px 0;border-bottom:1px solid var(--border);font-size:12px;">
+                <div class="flex-between"><strong>${esc(a.user)}</strong><span class="text-muted num" style="font-size:10.5px;">${esc(a.time)}</span></div>
+                <div class="text-muted">${esc(a.action)}</div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+    const fnu = document.getElementById('f-nu');
+    if (fnu) fnu.onsubmit = e => {
+      e.preventDefault();
+      const uname = document.getElementById('nu-u').value.trim();
+      if (db.users.some(u => u.username === uname)) return toast('اسم المستخدم موجود مسبقاً', 'error');
+      const name = document.getElementById('nu-n').value.trim(), role = document.getElementById('nu-r').value;
+      db.users.push({ id: db.nextId++, username: uname, name, role, passHash: simpleHash(document.getElementById('nu-p').value), active: true });
+      logAudit(`إضافة مستخدم: ${name} (${ROLE_LABELS[role]})`); saveDb(); toast('تمت إضافة المستخدم بنجاح'); renderApp();
+    };
+    root.querySelectorAll('[data-du]').forEach(b => b.onclick = () => {
+      db.users = db.users.filter(x => x.id !== Number(b.dataset.du));
+      logAudit('حذف مستخدم'); saveDb(); renderApp();
+    });
+  }
+
+  // ==================== BOOT & EVENTS ====================
+  function safeStorageGet(key) {
+    try { return window.localStorage ? window.localStorage.getItem(key) : null; } catch { return null; }
+  }
+  function safeStorageSet(key, val) {
+    try { if (window.localStorage) window.localStorage.setItem(key, val); } catch {}
+  }
+
+  async function performLogin(uname, pass) {
+    const err = document.getElementById('l-err');
+    const submitBtn = document.querySelector('#login-form button[type="submit"]');
+    if (err) err.classList.add('hidden');
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'جارٍ فك التشفير والتحقق...'; }
+    try {
+      if (!db || !db.periods || db.periods.length < 3) {
+        const unlocked = await window.RMVaultUnlock(uname, pass);
+        if (!unlocked) throw new Error('اسم المستخدم أو كلمة المرور غير صحيحة');
+        DEFAULT_CATEGORIES = unlocked.DEFAULT_CATEGORIES;
+        SEED_PERIODS = unlocked.SEED_PERIODS;
+        if (!db) {
+          db = createInitialDb();
+        } else {
+          migrateDb(db);
+        }
+        saveDb();
+        ui.periodId = db.periods[0]?.id || 1;
+        ui.year = db.periods[0]?.year || 2026;
+        ui.centerViewId = db.centers[0]?.id || 1;
+      }
+      const found = db.users.find(u => u.username === uname && u.active && u.passHash === simpleHash(pass));
+      if (!found) throw new Error('اسم المستخدم أو كلمة المرور غير صحيحة');
+      ui.user = found;
+      logAudit('تسجيل دخول آمن: ' + found.name);
+      saveDb();
+      document.getElementById('auth-screen').classList.add('hidden');
+      document.getElementById('app-shell').classList.remove('hidden');
+      switchTab('home');
+      return true;
+    } catch (e) {
+      if (err) { err.textContent = e.message || 'اسم المستخدم أو كلمة المرور غير صحيحة'; err.classList.remove('hidden'); }
+      return false;
+    } finally {
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'الدخول إلى النظام'; }
+    }
+  }
+
+  function init() {
+    if ('serviceWorker' in navigator) { navigator.serviceWorker.register('./sw.js').catch(() => {}); }
+    const isStandalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+    const iosBox = document.getElementById('ios-install-box');
+    if (isStandalone && iosBox) iosBox.classList.add('hidden');
+    if (safeStorageGet(THEME_KEY) === 'dark') {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+
+    document.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => {
+      const [u, p] = b.dataset.quick.split(':');
+      document.getElementById('l-user').value = u;
+      document.getElementById('l-pass').value = p;
+      performLogin(u, p);
+    });
+
+    const loginForm = document.getElementById('login-form');
+    if (loginForm) {
+      loginForm.onsubmit = e => {
+        e.preventDefault();
+        performLogin(document.getElementById('l-user').value.trim(), document.getElementById('l-pass').value);
+      };
+    }
+
+    const doLock = () => {
+      ui.user = null;
+      document.getElementById('app-shell').classList.add('hidden');
+      document.getElementById('auth-screen').classList.remove('hidden');
+    };
+    document.getElementById('sb-lock').onclick = doLock;
+    document.getElementById('btn-lock-top').onclick = doLock;
+
+    document.getElementById('btn-theme').onclick = () => {
+      const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+      document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
+      safeStorageSet(THEME_KEY, dark ? 'light' : 'dark');
+      renderApp();
+    };
+
+    document.getElementById('btn-period-picker').onclick = openPeriodPickerSheet;
+    document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+    window.addEventListener('resize', () => { clearTimeout(window.__rmR); window.__rmR = setTimeout(() => { if (ui.user) renderApp(); }, 180); });
+
+    if (window.__RM_AUTO_OPEN_DASHBOARD__ && !ui.user) {
+      performLogin('admin', 'Admin@2026');
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
