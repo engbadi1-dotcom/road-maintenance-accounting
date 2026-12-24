@@ -1695,13 +1695,18 @@
     try { if (window.localStorage) window.localStorage.setItem(key, val); } catch {}
   }
 
-  async function performLogin(uname, pass) {
+  async function performLogin(rawUname, rawPass) {
+    const uname = String(rawUname || '').trim().toLowerCase();
+    const pass = String(rawPass || '').trim()
+      .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0));
     const err = document.getElementById('l-err');
     const submitBtn = document.querySelector('#login-form button[type="submit"]');
     if (err) err.classList.add('hidden');
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'جارٍ فك التشفير والتحقق...'; }
     try {
       if (!db || !db.periods || db.periods.length < 3) {
+        if (!window.crypto || !window.crypto.subtle) throw new Error('يرجى فتح الرابط عبر HTTPS في متصفح Safari');
         const unlocked = await window.RMVaultUnlock(uname, pass);
         if (!unlocked) throw new Error('اسم المستخدم أو كلمة المرور غير صحيحة');
         DEFAULT_CATEGORIES = unlocked.DEFAULT_CATEGORIES;
@@ -1749,6 +1754,13 @@
       performLogin(u, p);
     });
 
+    const tpBtn = document.getElementById('btn-toggle-pass');
+    if (tpBtn) tpBtn.onclick = () => {
+      const pi = document.getElementById('l-pass');
+      const show = pi.type === 'password';
+      pi.type = show ? 'text' : 'password';
+      tpBtn.textContent = show ? 'إخفاء' : 'إظهار';
+    };
     const loginForm = document.getElementById('login-form');
     if (loginForm) {
       loginForm.onsubmit = e => {

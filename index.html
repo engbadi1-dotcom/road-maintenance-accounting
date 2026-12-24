@@ -45,11 +45,11 @@
       <form id="login-form">
         <div class="field">
           <label for="l-user">اسم المستخدم</label>
-          <input id="l-user" class="input" type="text" autocomplete="username" required value="" placeholder="اسم المستخدم" />
+          <input id="l-user" class="input" type="text" inputmode="email" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username" required value="" placeholder="admin" dir="ltr" style="text-align:left;" />
         </div>
         <div class="field">
           <label for="l-pass">كلمة المرور</label>
-          <input id="l-pass" class="input" type="password" autocomplete="current-password" required value="" placeholder="••••••••" />
+          <div style="position:relative;"><input id="l-pass" class="input" type="password" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="current-password" required value="" placeholder="••••••••" dir="ltr" style="text-align:left;padding-right:48px;" /><button type="button" id="btn-toggle-pass" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:transparent;border:none;font-size:11.5px;font-weight:700;color:var(--emerald-900);cursor:pointer;">إظهار</button></div>
         </div>
         <div id="l-err" class="text-danger hidden" style="font-size:12px;font-weight:700;margin-bottom:10px;"></div>
         <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;font-size:14px;">الدخول إلى النظام</button>
@@ -65,7 +65,6 @@
         <button type="button" onclick="navigator.clipboard?.writeText(location.href).then(()=>alert('تم نسخ الرابط — الصقه في متصفح Safari'))" class="btn btn-gold btn-sm" style="width:100%;">نسخ الرابط لفتحه في Safari</button>
       </div>
     </div>
-  </div>
   </div>
 
   <!-- MAIN APP SHELL -->
