@@ -8,7 +8,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="حسابات مراكز الصيانة" />
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="https://engbadi1-dotcom.github.io/road-maintenance-accounting/apple-touch-icon.png" />
+  <link rel="apple-touch-icon-precomposed" sizes="180x180" href="https://engbadi1-dotcom.github.io/road-maintenance-accounting/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="stylesheet" href="./styles.css" />
@@ -54,10 +55,14 @@
         <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;font-size:14px;">الدخول إلى النظام</button>
       </form>
 
-      <div id="ios-install-box" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);text-align:center;">
-        <div style="font-size:12px;font-weight:800;color:var(--emerald-900);margin-bottom:6px;">تثبيت الأيقونة على شاشة الآيفون الرئيسية</div>
-        <div class="text-muted" style="font-size:11.5px;line-height:1.65;margin-bottom:10px;">في متصفح <strong>Safari</strong> اضغط زر المشاركة (↑) أسفل الشاشة ثم اختر <strong>«إضافة إلى الشاشة الرئيسية»</strong>، أو نزّل ملف الاختصار المباشر:</div>
-        <a href="./RoadMaintenance.mobileconfig" class="btn btn-gold btn-sm" style="width:100%;text-decoration:none;">تنزيل اختصار أيقونة الآيفون المباشر</a>
+      <div id="ios-install-box" style="margin-top:16px;padding:12px;border-radius:14px;background:var(--surface-2);border:1px solid var(--border);text-align:right;">
+        <div style="font-size:12.5px;font-weight:800;color:var(--emerald-900);margin-bottom:6px;text-align:center;">إظهار الأيقونة في واجهة الآيفون (3 خطوات)</div>
+        <ol style="margin:0 0 10px;padding:0 18px 0 0;font-size:11.5px;line-height:1.75;color:var(--ink-2);">
+          <li>افتح هذا الرابط في متصفح <strong>Safari</strong> (اضغط أيقونة البوصلة بالأسفل إن كنت داخل تطبيق).</li>
+          <li>اضغط <strong>زر المشاركة (↑)</strong> أسفل شاشة Safari.</li>
+          <li>مرّر للأسفل واختر <strong>«إضافة إلى الشاشة الرئيسية»</strong> ثم <strong>«إضافة»</strong>.</li>
+        </ol>
+        <button type="button" onclick="navigator.clipboard?.writeText(location.href).then(()=>alert('تم نسخ الرابط — الصقه في متصفح Safari'))" class="btn btn-gold btn-sm" style="width:100%;">نسخ الرابط لفتحه في Safari</button>
       </div>
     </div>
   </div>
