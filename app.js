@@ -174,6 +174,7 @@
 
   function migrateDb(targetDb) {
     let changed = false;
+    if (!Array.isArray(targetDb.productions)) { targetDb.productions = []; changed = true; }
     for (const cat of DEFAULT_CATEGORIES) {
       if (!targetDb.categories.some(c => c.key === cat.key)) {
         const insertAt = Math.min(cat.id - 1, targetDb.categories.length);
@@ -223,9 +224,10 @@
     analyticsSub: 'compare', // compare | charts | center
     centerViewId: db?.centers?.[0]?.id || 1,
     cmpGran: 'monthly',
+    cmpMetric: 'both',
     cmpCenters: [],
     cmpChartType: 'bar',
-    chartDataset: 'top_centers',
+    chartDataset: 'exp_vs_prod',
     chartType: 'bar',
     chartStyle: 'executive',
     repGran: 'monthly',
@@ -412,14 +414,18 @@
 
   function computeSmartSummary(matrix) {
     const { rows, totals, periods } = matrix;
-    const active = rows.filter(r => r.center.section !== 'admin_extra' && r.programTotal > 0);
-    const sorted = [...active].sort((a, b) => b.programTotal - a.programTotal);
+    const activeExp = rows.filter(r => r.center.section !== 'admin_extra' && r.programTotal > 0);
+    const activeProd = rows.filter(r => r.center.section !== 'admin_extra' && r.productionTotal > 0);
+    const active = rows.filter(r => r.center.section !== 'admin_extra' && (r.programTotal > 0 || r.productionTotal > 0));
+    const isProdOnly = totals.mainTotal === 0 && totals.prodTotal > 0;
+    const sorted = [...(isProdOnly ? activeProd : activeExp)].sort((a, b) => isProdOnly ? (b.productionTotal - a.productionTotal) : (b.programTotal - a.programTotal));
     const top5 = sorted.slice(0, 5);
-    const top5Sum = top5.reduce((s, r) => s + r.programTotal, 0);
-    const top5Share = totals.mainTotal > 0 ? Number(((top5Sum / totals.mainTotal) * 100).toFixed(1)) : 0;
-    const vals = active.map(r => r.programTotal).sort((a, b) => a - b);
+    const top5Sum = top5.reduce((s, r) => s + (isProdOnly ? r.productionTotal : r.programTotal), 0);
+    const baseTotal = isProdOnly ? totals.prodTotal : totals.mainTotal;
+    const top5Share = baseTotal > 0 ? Number(((top5Sum / baseTotal) * 100).toFixed(1)) : 0;
+    const vals = activeExp.map(r => r.programTotal).sort((a, b) => a - b);
     const median = vals.length ? vals[Math.floor(vals.length / 2)] : 0;
-    const outliers = active.filter(r => median > 0 && r.programTotal >= median * 1.9);
+    const outliers = activeExp.filter(r => median > 0 && r.programTotal >= median * 1.9);
     const progCats = db.categories.filter(c => c.group === 'program').map(c => ({
       name: c.name, amount: totals.byCat[c.key] || 0,
       share: totals.progTotal > 0 ? Number((((totals.byCat[c.key] || 0) / totals.progTotal) * 100).toFixed(1)) : 0
@@ -436,9 +442,10 @@
     }
     if (top5.length) {
       insights.push({
-        tone: 'info', title: `تركّز الإنفاق في أعلى 5 مراكز (${top5Share}%)`,
-        detail: `${top5.map(r => r.center.name).join('، ')} تستحوذ على ${fmt(top5Sum)} ر.ي من إجمالي البرنامج.`,
-        rec: 'مطابقة إنتاجية هذه المراكز الخمسة شهرياً مع سقوف العهد.'
+        tone: isProdOnly ? 'success' : 'info',
+        title: isProdOnly ? `أعلى 5 مراكز إنتاجاً (${top5Share}%)` : `تركّز الإنفاق في أعلى 5 مراكز (${top5Share}%)`,
+        detail: `${top5.map(r => `${r.center.name} (${fmt(isProdOnly ? r.productionTotal : r.programTotal)})`).join('، ')} بإجمالي ${fmt(top5Sum)} ر.ي.`,
+        rec: isProdOnly ? 'مطابقة هذه الإنجازات عند إرفاق كشف العهدة والصرفيات للفترة.' : 'مطابقة إنتاجية هذه المراكز الخمسة شهرياً مع سقوف العهد.'
       });
     }
     if (outliers.length) {
@@ -450,12 +457,23 @@
     }
     insights.push({
       tone: totals.prodTotal > 0 ? 'success' : 'info',
-      title: totals.prodTotal > 0 ? `كفاءة الإنتاج مقابل المصروفات (${totals.ratio}%)` : 'عمود الإنتاج الشهري جاهز للمقارنة',
-      detail: totals.prodTotal > 0 ? `الإنتاج المسجل ${fmt(totals.prodTotal)} ر.ي مقابل مصروف ${fmt(totals.progTotal)} ر.ي (صافي ${fmt(totals.netBalance)} ر.ي).` : 'أضف قيمة الإنتاج الشهري لأي مركز لتظهر نسب الكفاءة والفائض/العجز تلقائياً.',
+      title: totals.prodTotal > 0
+        ? (isProdOnly ? `إجمالي الإنتاج الموثّق (${fmt(totals.prodTotal)} ر.ي)` : `كفاءة الإنتاج مقابل المصروفات (${totals.ratio}%)`)
+        : 'عمود الإنتاج الشهري جاهز للمقارنة',
+      detail: totals.prodTotal > 0
+        ? (isProdOnly
+          ? `تم توثيق الإنتاج لعدد ${activeProd.length} مركزاً وفرعاً بإجمالي ${fmt(totals.prodTotal)} ر.ي (لم تُفرّغ صرفيات هذه الفترة بعد).`
+          : `الإنتاج المسجل ${fmt(totals.prodTotal)} ر.ي مقابل مصروف ${fmt(totals.progTotal)} ر.ي (صافي ${fmt(totals.netBalance)} ر.ي).`)
+        : 'أضف قيمة الإنتاج الشهري لأي مركز لتظهر نسب الكفاءة والفائض/العجز تلقائياً.',
       rec: 'توثيق مستخلصات الإنتاج شهرياً لرفع دقة قرارات التمويل.'
     });
 
-    const narrative = [
+    const narrative = isProdOnly ? [
+      `الخلاصة التنفيذية للإنتاج — ${periodLabel}`,
+      `• إجمالي الإنتاج الموثّق: ${fmt(totals.prodTotal)} ر.ي عبر ${activeProd.length} مركزاً وفرعاً.`,
+      `• أعلى 5 مراكز إنتاجاً (${top5Share}%): ${top5.map((r, i) => `${i + 1}) ${r.center.name} (${fmt(r.productionTotal)})`).join(' — ')}.`,
+      `• حالة الصرفيات: بانتظار إرفاق كشف العهدة والصرفيات لهذه الفترة للمطابقة.`
+    ].join('\n') : [
       `الخلاصة التنفيذية لمتخذي القرار — ${periodLabel}`,
       `• إجمالي برنامج المراكز (46 بنداً): ${fmt(totals.mainTotal)} ر.ي (الشامل مع البدلات: ${fmt(totals.progTotal)} ر.ي).`,
       `• المبلغ المصروف الفعلي: ${fmt(totals.disbursed)} ر.ي (${totals.disbursedPct}%) | الرصيد: ${fmt(totals.reconBalance)} ر.ي.`,
@@ -464,7 +482,7 @@
       `• مقارنة الإنتاج بالمصروفات: ${totals.prodTotal > 0 ? `${fmt(totals.prodTotal)} ر.ي (نسبة المصروف ${totals.ratio}%)` : 'بانتظار تسجيل الإنتاج الشهري'}.`
     ].join('\n');
 
-    return { periodLabel, top5, top5Share, activeCount: active.length, progCats, insights, narrative };
+    return { periodLabel, top5, top5Share, isProdOnly, activeCount: active.length, prodCount: activeProd.length, progCats, insights, narrative };
   }
 
   // ==================== SHEETS & PICKERS ====================
@@ -765,25 +783,38 @@
   // ==================== VIEW 1: HOME (EXECUTIVE HERO + SMART SUMMARY) ====================
   function renderHome(root, matrix, summary) {
     const t = matrix.totals;
+    const isProdOnly = summary.isProdOnly;
+    const allMonthsChron = [...db.periods].sort((a, b) => (a.year - b.year) || (a.month - b.month));
+    const prodSummaryMonths = allMonthsChron.map(p => {
+      const mPr = db.productions.filter(x => x.periodId === p.id);
+      const sum = mPr.reduce((s, x) => s + Number(x.amount || 0), 0);
+      const centersCnt = new Set(mPr.filter(x => x.amount > 0).map(x => x.centerId)).size;
+      const asOf = mPr[0]?.date || '';
+      return { p, sum, centersCnt, asOf };
+    }).filter(x => x.sum > 0);
+    const totalAllMonthsProd = prodSummaryMonths.reduce((s, x) => s + x.sum, 0);
+
     root.innerHTML = `
       <section class="hero-card">
         <div class="hero-top">
           <div>
             <div class="hero-kicker">
-              <span>إجمالي برنامج الصيانة الروتينية</span>
+              <span>${isProdOnly ? 'إجمالي الإنتاج الشهري الموثّق' : 'إجمالي برنامج الصيانة الروتينية'}</span>
               <span class="hero-gold-tag">${esc(summary.periodLabel)}</span>
             </div>
-            <div class="hero-amount"><span class="num">${fmt(t.mainTotal)}</span><span class="hero-currency">ر.ي</span></div>
-            <div class="hero-sub">الشامل مع بدلات الإدارة العامة: <strong class="num" style="color:#F3CE82;">${fmt(t.progTotal)}</strong> ر.ي • ${summary.activeCount} مركزاً نشطاً</div>
+            <div class="hero-amount" style="${isProdOnly ? 'color:#F3CE82;' : ''}"><span class="num">${fmt(isProdOnly ? t.prodTotal : t.mainTotal)}</span><span class="hero-currency">ر.ي</span></div>
+            <div class="hero-sub">${isProdOnly
+              ? `إنتاج موثّق لعدد <strong class="num" style="color:#F3CE82;">${summary.prodCount}</strong> مركزاً وفرعاً • بانتظار كشف الصرفيات لهذه الفترة`
+              : `الشامل مع بدلات الإدارة العامة: <strong class="num" style="color:#F3CE82;">${fmt(t.progTotal)}</strong> ر.ي • ${summary.activeCount} مركزاً نشطاً`}</div>
           </div>
         </div>
 
         <div class="hero-progress-wrap">
           <div class="hero-progress-head">
-            <span>نسبة الصرف الفعلي من المعتمد</span>
-            <strong class="num">${t.disbursedPct}%</strong>
+            <span>${isProdOnly ? 'نسبة تغطية الإنتاج بالمراكز' : 'نسبة الصرف الفعلي من المعتمد'}</span>
+            <strong class="num">${isProdOnly ? Math.min(100, Math.round((summary.prodCount / 22) * 100)) : t.disbursedPct}%</strong>
           </div>
-          <div class="hero-progress-track"><div class="hero-progress-fill" style="width:${t.disbursedPct}%;"></div></div>
+          <div class="hero-progress-track"><div class="hero-progress-fill" style="width:${isProdOnly ? Math.min(100, Math.round((summary.prodCount / 22) * 100)) : t.disbursedPct}%;"></div></div>
         </div>
 
         <div class="hero-metrics">
@@ -826,6 +857,33 @@
         </button>
       </section>
 
+      <!-- 7-MONTH PRODUCTION OVERVIEW (JUNE - DECEMBER 2026) -->
+      ${prodSummaryMonths.length ? `
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">ملخص الإنتاج الشهري الموثّق (${prodSummaryMonths.length} أشهر)</h2>
+            <span class="badge b-gold num" style="font-size:12px;">الإجمالي: ${fmt(totalAllMonthsProd)} ر.ي</span>
+          </div>
+          <div class="card-body" style="padding-top:10px;">
+            <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(135px,1fr));gap:8px;">
+              ${prodSummaryMonths.map(m => {
+                const isCur = ui.scope === 'monthly' && ui.periodId === m.p.id;
+                return `
+                  <button type="button" data-jump-pid="${m.p.id}" style="text-align:right;padding:10px 12px;border-radius:12px;border:1.5px solid ${isCur ? 'var(--gold)' : 'var(--border)'};background:${isCur ? 'var(--gold-soft)' : 'var(--surface-2)'};cursor:pointer;transition:all .15s;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                      <strong style="font-size:12.5px;color:var(--ink);">${esc(m.p.label)}</strong>
+                      <span class="badge b-neutral" style="font-size:10px;">${m.centersCnt} مركز</span>
+                    </div>
+                    <div class="num text-gold" style="font-weight:800;font-size:14px;margin-top:5px;">${fmt(m.sum)}</div>
+                    <div class="text-muted num" style="font-size:10px;margin-top:2px;">إلى ${esc(m.asOf)}</div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        </section>
+      ` : ''}
+
       <!-- SMART DECISION-MAKER BRIEF -->
       <section class="card">
         <div class="card-head">
@@ -852,11 +910,11 @@
                 <pre style="white-space:pre-wrap;font-family:inherit;font-size:12.5px;line-height:1.8;margin:0;">${esc(summary.narrative)}</pre>
               </div>
               <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
-                <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ink-2);">أعلى 5 مراكز إنفاقاً (${summary.top5Share}%)</div>
+                <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ink-2);">${isProdOnly ? `أعلى 5 مراكز إنتاجاً (${summary.top5Share}%)` : `أعلى 5 مراكز إنفاقاً (${summary.top5Share}%)`}</div>
                 ${summary.top5.map((r, i) => `
                   <div class="flex-between" style="padding:4px 0;font-size:12.5px;border-bottom:1px dashed var(--border);">
                     <span><strong>${i + 1}. ${esc(r.center.name)}</strong></span>
-                    <span class="num" style="font-weight:800;">${fmt(r.programTotal)} <small style="font-weight:400;">ر.ي</small></span>
+                    <span class="num ${isProdOnly ? 'text-gold' : ''}" style="font-weight:800;">${fmt(isProdOnly ? r.productionTotal : r.programTotal)} <small style="font-weight:400;">ر.ي</small></span>
                   </div>
                 `).join('')}
               </div>
@@ -868,14 +926,14 @@
       <!-- HOME CHARTS -->
       <div class="grid-2">
         <section class="card">
-          <div class="card-head"><h3 class="card-title">أعلى 8 مراكز — المصروف مقابل الإنتاج</h3><span class="badge b-neutral">ر.ي</span></div>
+          <div class="card-head"><h3 class="card-title">${isProdOnly ? 'أعلى 8 مراكز — الإنتاج الشهري' : 'أعلى 8 مراكز — المصروف مقابل الإنتاج'}</h3><span class="badge b-neutral">ر.ي</span></div>
           <div class="chart-box">
             <canvas id="home-c1" class="chart-canvas" data-h="255"></canvas>
             <div id="home-l1" class="chart-legend"></div>
           </div>
         </section>
         <section class="card">
-          <div class="card-head"><h3 class="card-title">توزيع المصروفات حسب العهدة</h3><span class="badge b-gold">نسبة مئوية</span></div>
+          <div class="card-head"><h3 class="card-title">${isProdOnly ? 'توزيع الإنتاج حسب أعلى المراكز' : 'توزيع المصروفات حسب العهدة'}</h3><span class="badge b-gold">نسبة مئوية</span></div>
           <div class="chart-box">
             <canvas id="home-c2" class="chart-canvas" data-h="255"></canvas>
             <div id="home-l2" class="chart-legend"></div>
@@ -885,21 +943,41 @@
     `;
 
     root.querySelectorAll('[data-qa]').forEach(b => b.onclick = () => switchTab(b.dataset.qa));
+    root.querySelectorAll('[data-jump-pid]').forEach(b => b.onclick = () => {
+      ui.scope = 'monthly';
+      ui.periodId = Number(b.dataset.jumpPid);
+      const p = db.periods.find(x => x.id === ui.periodId);
+      if (p) ui.year = p.year;
+      renderApp();
+    });
     document.getElementById('btn-share-brief').onclick = () => shareOrCopy('الخلاصة التنفيذية — حسابات مراكز الصيانة', summary.narrative);
     document.getElementById('btn-print-brief').onclick = () => printOrBridge('الملخص الذكي — حسابات مراكز الصيانة');
 
-    const top8 = [...matrix.rows].filter(r => r.center.section !== 'admin_extra' && r.programTotal > 0).sort((a, b) => b.programTotal - a.programTotal).slice(0, 8);
+    const top8 = [...matrix.rows]
+      .filter(r => r.center.section !== 'admin_extra' && (r.programTotal > 0 || r.productionTotal > 0))
+      .sort((a, b) => isProdOnly ? (b.productionTotal - a.productionTotal) : (b.programTotal - a.programTotal))
+      .slice(0, 8);
     window.RMCharts.render(document.getElementById('home-c1'), {
       type: 'bar', style: 'executive', labels: top8.map(r => r.center.name),
-      datasets: [{ label: 'المصروفات', data: top8.map(r => r.programTotal), color: '#0E322A' }, { label: 'الإنتاج الشهري', data: top8.map(r => r.productionTotal), color: '#C48B2E' }],
+      datasets: isProdOnly
+        ? [{ label: 'الإنتاج الشهري', data: top8.map(r => r.productionTotal), color: '#C48B2E' }]
+        : [{ label: 'المصروفات', data: top8.map(r => r.programTotal), color: '#0E322A' }, { label: 'الإنتاج الشهري', data: top8.map(r => r.productionTotal), color: '#C48B2E' }],
       legendEl: document.getElementById('home-l1')
     });
     const cats = summary.progCats.filter(c => c.amount > 0);
-    window.RMCharts.render(document.getElementById('home-c2'), {
-      type: 'doughnut', style: 'executive', labels: cats.map(c => c.name),
-      datasets: [{ label: 'المصروف', data: cats.map(c => c.amount) }],
-      legendEl: document.getElementById('home-l2')
-    });
+    if (cats.length) {
+      window.RMCharts.render(document.getElementById('home-c2'), {
+        type: 'doughnut', style: 'executive', labels: cats.map(c => c.name),
+        datasets: [{ label: 'المصروف', data: cats.map(c => c.amount) }],
+        legendEl: document.getElementById('home-l2')
+      });
+    } else if (top8.length) {
+      window.RMCharts.render(document.getElementById('home-c2'), {
+        type: 'doughnut', style: 'executive', labels: top8.map(r => r.center.name),
+        datasets: [{ label: 'الإنتاج', data: top8.map(r => r.productionTotal) }],
+        legendEl: document.getElementById('home-l2')
+      });
+    }
   }
 
   // ==================== VIEW 2: LEDGER (EXECUTIVE CARDS + FULL MATRIX) ====================
@@ -1248,19 +1326,27 @@
         });
       });
 
+      const metric = ui.cmpMetric || 'both'; // both | prod | exp
       const allCompRows = [...centerMap.values()]
         .filter(x => x.totalExp > 0 || x.totalProd > 0)
-        .sort((a, b) => b.totalExp - a.totalExp);
+        .sort((a, b) => metric === 'exp' ? (b.totalExp - a.totalExp) : (b.totalProd - a.totalProd || b.totalExp - a.totalExp));
       const top = allCompRows.slice(0, 12);
       const hasMulti = bucketMats.length >= 2;
       const lastB = bucketMats[bucketMats.length - 1];
       const prevB = hasMulti ? bucketMats[bucketMats.length - 2] : null;
+      const getVal = (b, r) => metric === 'exp' ? (r.byB[b.key]?.exp || 0) : (r.byB[b.key]?.prod || 0);
+      const getBTot = (b) => metric === 'exp' ? b.mat.totals.mainTotal : b.mat.totals.prodTotal;
 
       stage.innerHTML = `
         <div class="card">
           <div class="card-head">
             <h2 class="card-title">المقارنة التحليلية (${ui.cmpCenters.length ? ui.cmpCenters.length + ' مراكز محددة' : 'جميع المراكز'})</h2>
             <div class="flex-gap">
+              <select id="cm-metric" class="select" style="width:auto;padding:6px 10px;border-color:var(--gold);font-weight:700;">
+                <option value="both" ${metric === 'both' ? 'selected' : ''}>الإنتاج والمصروفات معاً</option>
+                <option value="prod" ${metric === 'prod' ? 'selected' : ''}>الإنتاج الشهري (يونيو–ديسمبر)</option>
+                <option value="exp" ${metric === 'exp' ? 'selected' : ''}>المصروفات والعهد فقط</option>
+              </select>
               <select id="cm-gran" class="select" style="width:auto;padding:6px 10px;">
                 <option value="monthly" ${ui.cmpGran === 'monthly' ? 'selected' : ''}>مقارنة شهرية</option>
                 <option value="quarterly" ${ui.cmpGran === 'quarterly' ? 'selected' : ''}>مقارنة ربع سنوية</option>
@@ -1281,12 +1367,13 @@
           ${hasMulti ? `
             <div class="card-body" style="padding-bottom:4px;">
               <div class="grid-3">
-                <div class="insight-card"><div class="text-muted" style="font-size:11px;">إجمالي ${esc(prevB.label)}</div><strong class="num" style="font-size:17px;">${fmt(prevB.mat.totals.mainTotal)} ر.ي</strong></div>
-                <div class="insight-card"><div class="text-muted" style="font-size:11px;">إجمالي ${esc(lastB.label)}</div><strong class="num" style="font-size:17px;">${fmt(lastB.mat.totals.mainTotal)} ر.ي</strong></div>
+                <div class="insight-card"><div class="text-muted" style="font-size:11px;">${metric === 'exp' ? 'مصروفات' : 'إنتاج'} ${esc(prevB.label)}</div><strong class="num ${metric === 'exp' ? '' : 'text-gold'}" style="font-size:17px;">${fmt(getBTot(prevB))} ر.ي</strong></div>
+                <div class="insight-card"><div class="text-muted" style="font-size:11px;">${metric === 'exp' ? 'مصروفات' : 'إنتاج'} ${esc(lastB.label)}</div><strong class="num ${metric === 'exp' ? '' : 'text-gold'}" style="font-size:17px;">${fmt(getBTot(lastB))} ر.ي</strong></div>
                 ${(() => {
-                  const diff = lastB.mat.totals.mainTotal - prevB.mat.totals.mainTotal;
-                  const pct = prevB.mat.totals.mainTotal > 0 ? ((diff / prevB.mat.totals.mainTotal) * 100).toFixed(1) : '0.0';
-                  return `<div class="insight-card ${diff <= 0 ? 'success' : 'warning'}"><div class="text-muted" style="font-size:11px;">الفارق (${esc(lastB.label)} − ${esc(prevB.label)})</div><strong class="num ${diff <= 0 ? 'text-success' : 'text-danger'}" style="font-size:17px;">${fmt(diff)} ر.ي (\u2066${pct}%\u2069)</strong></div>`;
+                  const diff = getBTot(lastB) - getBTot(prevB);
+                  const pct = getBTot(prevB) > 0 ? ((diff / getBTot(prevB)) * 100).toFixed(1) : '0.0';
+                  const isGood = metric === 'exp' ? diff <= 0 : diff >= 0;
+                  return `<div class="insight-card ${isGood ? 'success' : 'warning'}"><div class="text-muted" style="font-size:11px;">الفارق (${esc(lastB.label)} − ${esc(prevB.label)})</div><strong class="num ${isGood ? 'text-success' : 'text-danger'}" style="font-size:17px;">${fmt(diff)} ر.ي (\u2066${pct}%\u2069)</strong></div>`;
                 })()}
               </div>
             </div>
@@ -1296,38 +1383,61 @@
             <canvas id="an-cmp-c" class="chart-canvas" data-h="295"></canvas>
             <div id="an-cmp-l" class="chart-legend"></div>
           </div>
-          <div class="table-scroll" style="max-height:420px;">
+          <div class="table-scroll" style="max-height:450px;">
             <table class="ledger">
               <thead>
                 <tr>
                   <th class="sticky-col">الفرع / المركز</th>
-                  ${bucketMats.map(b => `<th>${esc(b.label)}</th>`).join('')}
+                  ${bucketMats.map(b => `<th class="${metric === 'prod' ? 'th-gold' : ''}">${esc(b.label)}</th>`).join('')}
                   ${hasMulti ? '<th>الفارق (ر.ي)</th><th>التغير %</th>' : ''}
-                  <th style="background:#081F1A;">الإجمالي التراكمي</th>
-                  <th class="th-gold">الإنتاج</th>
+                  <th style="background:#081F1A;">إجمالي المصروف</th>
+                  <th class="th-gold">إجمالي الإنتاج</th>
                 </tr>
               </thead>
               <tbody>
                 ${allCompRows.map(r => {
-                  const prevV = prevB ? (r.byB[prevB.key]?.exp || 0) : 0;
-                  const lastV = lastB ? (r.byB[lastB.key]?.exp || 0) : 0;
+                  const prevV = prevB ? getVal(prevB, r) : 0;
+                  const lastV = lastB ? getVal(lastB, r) : 0;
                   const diff = lastV - prevV;
                   const pct = prevV > 0 ? ((diff / prevV) * 100).toFixed(1) : (lastV > 0 ? '+100' : '0.0');
+                  const isGood = metric === 'exp' ? diff <= 0 : diff >= 0;
                   return `
                     <tr>
                       <td class="sticky-col"><strong>${esc(r.center.name)}</strong></td>
-                      ${bucketMats.map(b => `<td class="num">${fmt(r.byB[b.key]?.exp || 0)}</td>`).join('')}
-                      ${hasMulti ? `<td class="num ${diff <= 0 ? 'text-success' : 'text-danger'}" style="font-weight:700;">${fmt(diff)}</td><td class="num"><span class="badge ${diff <= 0 ? 'b-success' : 'b-warning'}">${pct}%</span></td>` : ''}
+                      ${bucketMats.map(b => {
+                        const cellExp = r.byB[b.key]?.exp || 0;
+                        const cellProd = r.byB[b.key]?.prod || 0;
+                        if (metric === 'prod') return `<td class="num text-gold" style="font-weight:700;">${cellProd > 0 ? fmt(cellProd) : '—'}</td>`;
+                        if (metric === 'exp') return `<td class="num">${cellExp > 0 ? fmt(cellExp) : '—'}</td>`;
+                        return `<td class="num" style="line-height:1.35;">${cellProd > 0 ? `<div class="text-gold" style="font-weight:800;">${fmt(cellProd)}</div>` : '<div class="text-muted">—</div>'}${cellExp > 0 ? `<div style="font-size:10.5px;color:var(--ink-2);">صرف: ${fmt(cellExp)}</div>` : ''}</td>`;
+                      }).join('')}
+                      ${hasMulti ? `<td class="num ${isGood ? 'text-success' : 'text-danger'}" style="font-weight:700;">${fmt(diff)}</td><td class="num"><span class="badge ${isGood ? 'b-success' : 'b-warning'}">${pct}%</span></td>` : ''}
                       <td class="num" style="font-weight:800;background:var(--surface-2);">${fmt(r.totalExp)}</td>
-                      <td class="num text-gold" style="font-weight:700;">${fmt(r.totalProd)}</td>
+                      <td class="num text-gold" style="font-weight:800;">${fmt(r.totalProd)}</td>
                     </tr>
                   `;
                 }).join('')}
               </tbody>
+              <tfoot>
+                <tr>
+                  <td class="sticky-col"><strong>الإجمالي العام</strong></td>
+                  ${bucketMats.map(b => {
+                    const totE = b.mat.totals.mainTotal;
+                    const totP = b.mat.totals.prodTotal;
+                    if (metric === 'prod') return `<td class="num" style="color:#F3CE82;font-weight:800;">${fmt(totP)}</td>`;
+                    if (metric === 'exp') return `<td class="num" style="font-weight:800;">${fmt(totE)}</td>`;
+                    return `<td class="num" style="line-height:1.35;"><div style="color:#F3CE82;font-weight:800;">${fmt(totP)}</div>${totE > 0 ? `<div style="font-size:10.5px;opacity:0.85;">صرف: ${fmt(totE)}</div>` : ''}</td>`;
+                  }).join('')}
+                  ${hasMulti ? '<td colspan="2">—</td>' : ''}
+                  <td class="num" style="font-weight:800;">${fmt(allCompRows.reduce((s, r) => s + r.totalExp, 0))}</td>
+                  <td class="num" style="color:#F3CE82;font-weight:800;">${fmt(allCompRows.reduce((s, r) => s + r.totalProd, 0))}</td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         </div>
       `;
+      document.getElementById('cm-metric').onchange = e => { ui.cmpMetric = e.target.value; renderApp(); };
       document.getElementById('cm-gran').onchange = e => { ui.cmpGran = e.target.value; renderApp(); };
       document.getElementById('cm-type').onchange = e => { ui.cmpChartType = e.target.value; renderApp(); };
       document.getElementById('cm-pick').onclick = () => {
@@ -1342,11 +1452,12 @@
         document.getElementById('pk-apply').onclick = () => { ui.cmpCenters = [...document.querySelectorAll('.pk-c:checked')].map(x => Number(x.value)); closeSheet(); renderApp(); };
       };
 
+      const palette = ['#C48B2E', '#0E322A', '#1D7A5F', '#2B5B84', '#7C3AED', '#B45309', '#0F766E'];
       const chartDatasets = hasMulti
         ? bucketMats.map((bm, i) => ({
-            label: bm.label,
-            data: top.map(r => r.byB[bm.key]?.exp || 0),
-            color: ['#C48B2E', '#0E322A', '#1D7A5F', '#2B5B84'][i % 4]
+            label: `${bm.label} (${metric === 'exp' ? 'مصروف' : 'إنتاج'})`,
+            data: top.map(r => getVal(bm, r)),
+            color: palette[i % palette.length]
           }))
         : [
             { label: 'المصروفات', data: top.map(r => r.totalExp), color: '#0E322A' },
@@ -1368,8 +1479,9 @@
           <div class="card-body">
             <div class="grid-3" style="margin-bottom:10px;">
               <select id="ch-ds" class="select">
-                <option value="top_centers" ${ui.chartDataset === 'top_centers' ? 'selected' : ''}>أعلى 12 مركزاً</option>
                 <option value="exp_vs_prod" ${ui.chartDataset === 'exp_vs_prod' ? 'selected' : ''}>المصروفات مقابل الإنتاج</option>
+                <option value="top_prod" ${ui.chartDataset === 'top_prod' ? 'selected' : ''}>أعلى 12 مركزاً إنتاجاً</option>
+                <option value="top_centers" ${ui.chartDataset === 'top_centers' ? 'selected' : ''}>أعلى 12 مركزاً إنفاقاً</option>
                 <option value="stacked" ${ui.chartDataset === 'stacked' ? 'selected' : ''}>مكونات العهد للمراكز</option>
                 <option value="categories" ${ui.chartDataset === 'categories' ? 'selected' : ''}>توزيع بنود الصرف</option>
               </select>
@@ -1394,11 +1506,14 @@
       document.getElementById('ch-ds').onchange = e => { ui.chartDataset = e.target.value; renderApp(); };
       document.getElementById('ch-tp').onchange = e => { ui.chartType = e.target.value; renderApp(); };
       document.getElementById('ch-st').onchange = e => { ui.chartStyle = e.target.value; renderApp(); };
-      const top = [...matrix.rows].filter(r => r.center.section !== 'admin_extra' && r.programTotal > 0).sort((a, b) => b.programTotal - a.programTotal);
+      const topAll = [...matrix.rows].filter(r => r.center.section !== 'admin_extra' && (r.programTotal > 0 || r.productionTotal > 0));
+      const topByExp = [...topAll].sort((a, b) => b.programTotal - a.programTotal || b.productionTotal - a.productionTotal);
+      const topByProd = [...topAll].filter(r => r.productionTotal > 0).sort((a, b) => b.productionTotal - a.productionTotal);
       let labels = [], datasets = [];
-      if (ui.chartDataset === 'top_centers') { const s = top.slice(0, 12); labels = s.map(r => r.center.name); datasets = [{ label: 'المصروفات', data: s.map(r => r.programTotal) }]; }
-      else if (ui.chartDataset === 'exp_vs_prod') { const s = top.slice(0, 10); labels = s.map(r => r.center.name); datasets = [{ label: 'المصروفات', data: s.map(r => r.programTotal) }, { label: 'الإنتاج الشهري', data: s.map(r => r.productionTotal) }]; }
-      else if (ui.chartDataset === 'stacked') { const s = top.slice(0, 10); labels = s.map(r => r.center.name); datasets = db.categories.filter(c => c.group === 'program' && (matrix.totals.byCat[c.key] || 0) > 0).map(c => ({ label: c.name, data: s.map(r => r.vals[c.key] || 0) })); }
+      if (ui.chartDataset === 'top_prod') { const s = topByProd.slice(0, 12); labels = s.map(r => r.center.name); datasets = [{ label: 'الإنتاج الشهري', data: s.map(r => r.productionTotal), color: '#C48B2E' }]; }
+      else if (ui.chartDataset === 'top_centers') { const s = topByExp.slice(0, 12); labels = s.map(r => r.center.name); datasets = [{ label: 'المصروفات', data: s.map(r => r.programTotal) }]; }
+      else if (ui.chartDataset === 'exp_vs_prod') { const s = (matrix.totals.mainTotal > 0 ? topByExp : topByProd).slice(0, 10); labels = s.map(r => r.center.name); datasets = [{ label: 'المصروفات', data: s.map(r => r.programTotal), color: '#0E322A' }, { label: 'الإنتاج الشهري', data: s.map(r => r.productionTotal), color: '#C48B2E' }]; }
+      else if (ui.chartDataset === 'stacked') { const s = topByExp.slice(0, 10); labels = s.map(r => r.center.name); datasets = db.categories.filter(c => c.group === 'program' && (matrix.totals.byCat[c.key] || 0) > 0).map(c => ({ label: c.name, data: s.map(r => r.vals[c.key] || 0) })); }
       else { const cs = summary.progCats.filter(c => c.amount > 0); labels = cs.map(c => c.name); datasets = [{ label: 'البند', data: cs.map(c => c.amount) }]; }
       const cv = document.getElementById('st-canvas');
       window.RMCharts.render(cv, { type: ui.chartType, style: ui.chartStyle, labels, datasets, legendEl: document.getElementById('st-legend') });
@@ -1413,6 +1528,11 @@
       const progKeys = new Set(db.categories.filter(c => c.group === 'program').map(c => c.key));
       const exp = txs.filter(t => progKeys.has(t.catKey)).reduce((s, t) => s + t.amount, 0);
       const prod = prods.reduce((s, p) => s + p.amount, 0);
+      const periodById = Object.fromEntries(db.periods.map(p => [p.id, p]));
+      const sortedProds = [...prods].sort((a, b) => {
+        const pa = periodById[a.periodId], pb = periodById[b.periodId];
+        return ((pb?.year || 0) - (pa?.year || 0)) || ((pb?.month || 0) - (pa?.month || 0));
+      });
 
       stage.innerHTML = `
         <div class="card">
@@ -1428,15 +1548,39 @@
           <div class="card-body">
             <div class="grid-3" style="margin-bottom:14px;">
               <div class="insight-card"><div class="text-muted" style="font-size:11.5px;">إجمالي المصروفات</div><strong class="num" style="font-size:18px;">${fmt(exp)} ر.ي</strong></div>
-              <div class="insight-card"><div class="text-muted" style="font-size:11.5px;">إجمالي الإنتاج</div><strong class="num text-gold" style="font-size:18px;">${fmt(prod)} ر.ي</strong></div>
+              <div class="insight-card success"><div class="text-muted" style="font-size:11.5px;">إجمالي الإنتاج (${sortedProds.length} أشهر)</div><strong class="num text-gold" style="font-size:18px;">${fmt(prod)} ر.ي</strong></div>
               <div class="insight-card"><div class="text-muted" style="font-size:11.5px;">عدد الدفعات الموثقة</div><strong class="num" style="font-size:18px;">${txs.length}</strong></div>
             </div>
+
+            <div style="margin-bottom:16px;">
+              <h3 style="margin:0 0 8px;font-size:13.5px;color:var(--gold);">سجل الإنتاج الشهري للمركز (يونيو – ديسمبر 2026)</h3>
+              ${sortedProds.map(pr => {
+                const pObj = periodById[pr.periodId];
+                const mExp = txs.filter(t => t.periodId === pr.periodId && progKeys.has(t.catKey)).reduce((s, t) => s + t.amount, 0);
+                const mRatio = pr.amount > 0 && mExp > 0 ? ((mExp / pr.amount) * 100).toFixed(1) + '%' : '—';
+                return `
+                  <div class="flex-between" style="padding:9px 10px;margin-bottom:6px;background:var(--gold-soft);border:1px solid var(--border);border-radius:10px;font-size:12.5px;">
+                    <div>
+                      <span class="badge b-gold">${esc(pObj?.label || 'فترة')}</span>
+                      <span class="text-muted num" style="font-size:11px;margin-right:6px;">إلى ${esc(pr.date)}</span>
+                      <div style="margin-top:4px;font-size:12px;">${esc(pr.desc)}</div>
+                    </div>
+                    <div style="text-align:left;white-space:nowrap;">
+                      <strong class="num text-gold" style="font-size:14px;">${fmt(pr.amount)} ر.ي</strong>
+                      ${mExp > 0 ? `<div class="text-muted num" style="font-size:10.5px;">المصروف: ${fmt(mExp)} (${mRatio})</div>` : '<div class="text-muted" style="font-size:10.5px;">إنتاج موثّق</div>'}
+                    </div>
+                  </div>
+                `;
+              }).join('') || '<p class="text-muted">لا يوجد إنتاج مسجل لهذا المركز.</p>'}
+            </div>
+
+            <h3 style="margin:0 0 8px;font-size:13.5px;color:var(--emerald-900);">سجل دفعات الصرف والعهد</h3>
             ${txs.map(t => `
               <div class="flex-between" style="padding:9px 0;border-bottom:1px solid var(--border);font-size:12.5px;">
-                <div><span class="badge b-info">${esc(db.categories.find(c => c.key === t.catKey)?.name || t.catKey)}</span> <div style="margin-top:3px;">${esc(t.desc)}</div></div>
+                <div><span class="badge b-info">${esc(db.categories.find(c => c.key === t.catKey)?.name || t.catKey)}</span> <span class="badge b-neutral">${esc(periodById[t.periodId]?.label || '')}</span> <div style="margin-top:3px;">${esc(t.desc)}</div></div>
                 <div style="text-align:left;"><strong class="num">${fmt(t.amount)}</strong><div class="text-muted num" style="font-size:10.5px;">${t.date} • ${t.time}</div></div>
               </div>
-            `).join('') || '<p class="text-muted">لا توجد حركات مسجلة لهذا المركز.</p>'}
+            `).join('') || '<p class="text-muted">لا توجد حركات صرف مسجلة لهذا المركز.</p>'}
           </div>
         </div>
       `;
@@ -1493,11 +1637,26 @@
 
   // ==================== VIEW 6: PERIODIC REPORTS ====================
   function renderReports(root) {
-    const periods = getPeriodsBy(ui.repGran, ui.repYear, ui.repBucket, ui.repGran === 'monthly' ? db.periods.find(p => p.year === ui.repYear && p.month === ui.repBucket)?.id : null);
+    const yearPeriods = db.periods.filter(p => p.year === ui.repYear).sort((a, b) => b.month - a.month);
+    if (ui.repGran === 'monthly' && !yearPeriods.some(p => p.month === ui.repBucket)) {
+      ui.repBucket = yearPeriods[0]?.month || 12;
+    } else if (ui.repGran === 'quarterly' && (ui.repBucket < 1 || ui.repBucket > 4)) {
+      ui.repBucket = 4;
+    } else if (ui.repGran === 'semiannual' && (ui.repBucket < 1 || ui.repBucket > 2)) {
+      ui.repBucket = 2;
+    }
+    const periods = getPeriodsBy(ui.repGran, ui.repYear, ui.repBucket, ui.repGran === 'monthly' ? yearPeriods.find(p => p.month === ui.repBucket)?.id : null);
     const matrix = computeMatrix(periods);
     const summary = computeSmartSummary(matrix);
     const prog = db.categories.filter(c => c.group === 'program');
     const years = [...new Set(db.periods.map(p => p.year))].sort((a, b) => b - a);
+    const bktOptions = ui.repGran === 'monthly'
+      ? yearPeriods.map(p => `<option value="${p.month}" ${p.month === ui.repBucket ? 'selected' : ''}>${esc(p.label)}</option>`).join('')
+      : ui.repGran === 'quarterly'
+        ? [4, 3, 2, 1].map(q => `<option value="${q}" ${q === ui.repBucket ? 'selected' : ''}>الربع ${q}</option>`).join('')
+        : ui.repGran === 'semiannual'
+          ? [2, 1].map(h => `<option value="${h}" ${h === ui.repBucket ? 'selected' : ''}>النصف ${h === 1 ? 'الأول' : 'الثاني'}</option>`).join('')
+          : `<option value="1">السنة كاملة (${yearPeriods.length} أشهر)</option>`;
 
     root.innerHTML = `
       <div class="card no-print">
@@ -1508,13 +1667,14 @@
             <button type="button" id="rp-csv" class="btn btn-sm btn-gold">تصدير Excel</button>
           </div>
         </div>
-        <div class="card-body grid-3">
+        <div class="card-body grid-2">
           <select id="rp-gran" class="select">
             <option value="monthly" ${ui.repGran === 'monthly' ? 'selected' : ''}>تقرير شهري</option>
             <option value="quarterly" ${ui.repGran === 'quarterly' ? 'selected' : ''}>تقرير ربع سنوي</option>
             <option value="semiannual" ${ui.repGran === 'semiannual' ? 'selected' : ''}>تقرير نصف سنوي</option>
             <option value="annual" ${ui.repGran === 'annual' ? 'selected' : ''}>تقرير سنوي</option>
           </select>
+          <select id="rp-bkt" class="select" ${ui.repGran === 'annual' ? 'disabled' : ''}>${bktOptions}</select>
           <select id="rp-yr" class="select">${years.map(y => `<option value="${y}" ${y === ui.repYear ? 'selected' : ''}>سنة ${y}</option>`).join('')}</select>
           <select id="rp-tpl" class="select">
             <option value="full_sheet" ${ui.repTemplate === 'full_sheet' ? 'selected' : ''}>كشف العهد والمصروفات الشامل</option>
@@ -1534,6 +1694,7 @@
             <div style="text-align:left;font-size:12px;">
               <div>المُصدر: <strong>${esc(ui.user.name)}</strong></div>
               <div>الإجمالي المعتمد: <strong class="num">${fmt(matrix.totals.mainTotal)} ر.ي</strong></div>
+              <div>إجمالي الإنتاج: <strong class="num text-gold">${fmt(matrix.totals.prodTotal)} ر.ي</strong></div>
             </div>
           </div>
 
@@ -1552,11 +1713,19 @@
                       <td><strong>${esc(r.center.name)}</strong></td>
                       ${ui.repTemplate === 'full_sheet' ? prog.map(c => `<td class="num">${fmt(r.vals[c.key] || 0)}</td>`).join('') : ''}
                       <td class="num" style="font-weight:800;">${fmt(r.programTotal)}</td>
-                      <td class="num">${fmt(r.productionTotal)}</td>
+                      <td class="num text-gold" style="font-weight:700;">${fmt(r.productionTotal)}</td>
                       <td class="num">${fmt(r.netBalance)}</td>
                     </tr>
                   `).join('')}
                 </tbody>
+                <tfoot>
+                  <tr>
+                    <td colspan="${ui.repTemplate === 'full_sheet' ? 2 + prog.length : 2}"><strong>الإجمالي العام</strong></td>
+                    <td class="num" style="font-weight:800;">${fmt(matrix.totals.progTotal)}</td>
+                    <td class="num" style="color:#F3CE82;font-weight:800;">${fmt(matrix.totals.prodTotal)}</td>
+                    <td class="num" style="font-weight:800;">${fmt(matrix.totals.netBalance)}</td>
+                  </tr>
+                </tfoot>
               </table>
             </div>
           `}
@@ -1564,6 +1733,7 @@
       </div>
     `;
     document.getElementById('rp-gran').onchange = e => { ui.repGran = e.target.value; renderApp(); };
+    document.getElementById('rp-bkt').onchange = e => { ui.repBucket = Number(e.target.value); renderApp(); };
     document.getElementById('rp-yr').onchange = e => { ui.repYear = Number(e.target.value); renderApp(); };
     document.getElementById('rp-tpl').onchange = e => { ui.repTemplate = e.target.value; renderApp(); };
     document.getElementById('rp-print').onclick = () => printOrBridge(`تقرير ${summary.periodLabel}`);
@@ -1806,8 +1976,8 @@
     if (err) err.classList.add('hidden');
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'جارٍ فك التشفير والتحقق...'; }
     try {
-      const needsProd = !db || !db.appliedProdBatches || !db.appliedProdBatches.includes('prod_2026_12_2026-12-24');
-      if (!db || !db.periods || db.periods.length < 3 || needsProd) {
+      const needsProd = !db || !db.appliedProdBatches || !db.appliedProdBatches.includes('prod_2026_12_2026-12-24_r2') || !db.appliedProdBatches.includes('prod_2026_06_2026-06-30_r2');
+      if (!db || !db.periods || db.periods.length < 7 || needsProd) {
         if (!window.crypto || !window.crypto.subtle) throw new Error('يرجى فتح الرابط عبر HTTPS في متصفح Safari');
         const unlocked = await window.RMVaultUnlock(uname, pass);
         if (!unlocked) throw new Error('اسم المستخدم أو كلمة المرور غير صحيحة');
