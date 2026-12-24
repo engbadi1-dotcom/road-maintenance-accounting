@@ -699,7 +699,7 @@ button, input, select, textarea {
 .btn-primary { background: var(--emerald-900); border-color: var(--emerald-900); color: #FFFFFF; }
 .btn-primary:hover { background: var(--emerald-800); }
 .btn-gold { background: var(--gold); border-color: var(--gold); color: #FFFFFF; }
-.btn-gold:hover { filter: brightness(1.06); }
+.btn-gold:hover, .btn-gold:focus-visible { background: var(--gold); border-color: var(--gold); color: #FFFFFF; filter: brightness(1.06); }
 .btn-danger { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
 .btn-sm { padding: 6px 11px; font-size: 12px; }
 .btn-xs { padding: 4px 8px; font-size: 11.5px; border-radius: 7px; }

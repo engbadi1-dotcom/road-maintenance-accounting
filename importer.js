@@ -248,6 +248,17 @@ window.RMImporter = (() => {
 
     const centerCol = Object.entries(colMap).find(([, v]) => v === '__center__')?.[0] ?? '1';
     const centerMap = new Map(centers.map(c => [normAr(c.name), c]));
+    const centerAliases = {
+      [normAr('صنعاء المنطقة الثانية')]: normAr('شبام'),
+      [normAr('صنعاء المنطقة الأولى')]: normAr('صنعاء'),
+      [normAr('صنعاء الحديدة')]: normAr('صنعاء - الحديدة'),
+      [normAr('المخا')]: normAr('المخاء'),
+      [normAr('عمران')]: normAr('صيانة عمران'),
+      [normAr('الامانة')]: normAr('ترميمات الأمانه'),
+      [normAr('مركز ذمار')]: normAr('ذمار'),
+      [normAr('البيضاء')]: normAr('رداع البيضاء'),
+      [normAr('اب')]: normAr('إب'),
+    };
     const skip = ['الاجمالي العام', 'الاجمالي', 'ملاحظات', 'المتبقي', 'الرصيد', 'المبلغ المصروف', 'المبلغ بحسب الجدول'];
     const records = [];
 
@@ -257,7 +268,7 @@ window.RMImporter = (() => {
       if (!name || /^#[A-Z0-9/!?]+$/i.test(name)) continue;
       const nn = normAr(name);
       if (/^\d+(\.\d+)?$/.test(nn) || skip.some(s => nn === s || nn.startsWith('الاجمالي'))) continue;
-      const matched = centerMap.get(nn) || null;
+      const matched = centerMap.get(nn) || (centerAliases[nn] ? centerMap.get(centerAliases[nn]) : null) || null;
       const values = {};
       let prod = 0, total = 0, entries = 0;
 

@@ -107,8 +107,8 @@
     for (const batch of seedProds) {
       const p = targetDb.periods.find(x => x.year === batch.year && x.month === batch.month);
       if (!p) continue;
-      // Only seed/upgrade if this exact asOfDate batch hasn't been applied yet
-      const tag = `prod_${batch.year}_${batch.month}_${batch.asOfDate}`;
+      // Only seed/upgrade if this exact asOfDate + rev batch hasn't been applied yet
+      const tag = `prod_${batch.year}_${batch.month}_${batch.asOfDate}_r${batch.rev || 1}`;
       if (targetDb.appliedProdBatches && targetDb.appliedProdBatches.includes(tag)) continue;
       for (const item of batch.items) {
         const center = targetDb.centers.find(c => c.name === item.centerName) || targetDb.centers.find(c => String(c.code) === String(item.code));
@@ -715,9 +715,16 @@
       return `<button type="button" class="ms-pill ${isActive ? 'active' : ''}" data-ms-pid="${p.id}">${esc(p.label)}</button>`;
     });
     const isQ4 = ui.scope === 'quarterly' && ui.year === 2026 && ui.bucket === 4;
+    const isQ3 = ui.scope === 'quarterly' && ui.year === 2026 && ui.bucket === 3;
+    const isH2 = ui.scope === 'semiannual' && ui.year === 2026 && ui.bucket === 2;
     const isAnn = ui.scope === 'annual' && ui.year === 2026;
-    pills.push(`<button type="button" class="ms-pill ms-q ${isQ4 ? 'active' : ''}" data-ms-q4="1">الربع الرابع 2026 (${periods.filter(p => p.year === 2026 && p.month >= 10).length} أشهر)</button>`);
-    pills.push(`<button type="button" class="ms-pill ms-q ${isAnn ? 'active' : ''}" data-ms-yr="2026">إجمالي سنة 2026</button>`);
+    const q4Cnt = periods.filter(p => p.year === 2026 && p.month >= 10 && p.month <= 12).length;
+    const q3Cnt = periods.filter(p => p.year === 2026 && p.month >= 7 && p.month <= 9).length;
+    const h2Cnt = periods.filter(p => p.year === 2026 && p.month >= 7 && p.month <= 12).length;
+    if (q4Cnt) pills.push(`<button type="button" class="ms-pill ms-q ${isQ4 ? 'active' : ''}" data-ms-q="4">الربع الرابع 2026 (${q4Cnt} أشهر)</button>`);
+    if (q3Cnt) pills.push(`<button type="button" class="ms-pill ms-q ${isQ3 ? 'active' : ''}" data-ms-q="3">الربع الثالث 2026 (${q3Cnt} أشهر)</button>`);
+    if (h2Cnt >= 4) pills.push(`<button type="button" class="ms-pill ms-q ${isH2 ? 'active' : ''}" data-ms-h="2">النصف الثاني 2026 (${h2Cnt} أشهر)</button>`);
+    pills.push(`<button type="button" class="ms-pill ms-q ${isAnn ? 'active' : ''}" data-ms-yr="2026">إجمالي سنة 2026 (${periods.filter(p => p.year === 2026).length} أشهر)</button>`);
     el.innerHTML = pills.join('');
 
     el.querySelectorAll('[data-ms-pid]').forEach(b => b.onclick = () => {
@@ -727,8 +734,8 @@
       if (p) ui.year = p.year;
       renderApp();
     });
-    const q4Btn = el.querySelector('[data-ms-q4]');
-    if (q4Btn) q4Btn.onclick = () => { ui.scope = 'quarterly'; ui.year = 2026; ui.bucket = 4; renderApp(); };
+    el.querySelectorAll('[data-ms-q]').forEach(b => b.onclick = () => { ui.scope = 'quarterly'; ui.year = 2026; ui.bucket = Number(b.dataset.msQ); renderApp(); });
+    el.querySelectorAll('[data-ms-h]').forEach(b => b.onclick = () => { ui.scope = 'semiannual'; ui.year = 2026; ui.bucket = Number(b.dataset.msH); renderApp(); });
     const yrBtn = el.querySelector('[data-ms-yr]');
     if (yrBtn) yrBtn.onclick = () => { ui.scope = 'annual'; ui.year = 2026; renderApp(); };
   }
