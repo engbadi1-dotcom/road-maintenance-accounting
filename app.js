@@ -34,14 +34,27 @@
     return 'h_' + (h >>> 0).toString(16);
   }
 
-  function injectSeedPeriod(targetDb, sp) {
+  function injectSeedPeriod(targetDb, sp, replaceExisting = false) {
     const catByKey = Object.fromEntries(targetDb.categories.map(c => [c.key, c]));
-    const periodId = targetDb.periods.some(p => p.id === sp.id) ? targetDb.nextId++ : sp.id;
-    targetDb.periods.push({
-      id: periodId, year: sp.year, month: sp.month, label: sp.label,
-      disbursed: sp.disbursed, dieselPrice: sp.dieselPrice, notes: sp.notes
-    });
-    targetDb.periods.sort((a, b) => (b.year - a.year) || (b.month - a.month));
+    let existing = targetDb.periods.find(p => p.year === sp.year && p.month === sp.month);
+    let periodId;
+    if (existing && replaceExisting) {
+      periodId = existing.id;
+      existing.disbursed = sp.disbursed;
+      existing.dieselPrice = sp.dieselPrice;
+      existing.notes = sp.notes;
+      // Cancel/delete all previous disbursements for this period (preserving production records)
+      targetDb.transactions = targetDb.transactions.filter(t => t.periodId !== periodId);
+    } else if (existing) {
+      return;
+    } else {
+      periodId = targetDb.periods.some(p => p.id === sp.id) ? targetDb.nextId++ : sp.id;
+      targetDb.periods.push({
+        id: periodId, year: sp.year, month: sp.month, label: sp.label,
+        disbursed: sp.disbursed, dieselPrice: sp.dieselPrice, notes: sp.notes
+      });
+      targetDb.periods.sort((a, b) => (b.year - a.year) || (b.month - a.month));
+    }
     const ym = `${sp.year}-${String(sp.month).padStart(2, '0')}`;
 
     sp.rows.forEach((row, idx) => {
@@ -68,6 +81,9 @@
         });
       }
     });
+    targetDb.appliedPeriodRevs = targetDb.appliedPeriodRevs || [];
+    const revTag = `period_${sp.year}_${sp.month}_r${sp.rev || 1}`;
+    if (!targetDb.appliedPeriodRevs.includes(revTag)) targetDb.appliedPeriodRevs.push(revTag);
   }
 
   function upsertProduction(targetDb, { periodId, centerId, amount, qty = 0, unit = 'م²', date, time, desc, user, silent = false }) {
@@ -158,12 +174,13 @@
       transactions: [],
       productions: [],
       appliedProdBatches: [],
+      appliedPeriodRevs: [],
       users: [
         { id: 1, username: 'admin', name: 'مدير النظام العام', role: 'admin', passHash: simpleHash('Admin@2026'), active: true, phone: '' },
         { id: 2, username: 'accountant', name: 'المحاسب الرئيسي', role: 'accountant', passHash: simpleHash('Acc@2026'), active: true, phone: '' },
         { id: 3, username: 'director', name: 'متخذ القرار (الإدارة العليا)', role: 'viewer', passHash: simpleHash('Dir@2026'), active: true, phone: '' },
       ],
-      audit: [{ time: nowStamp(), user: 'النظام', action: 'تهيئة النظام وتفريغ الربع الرابع 2026 (أكتوبر • نوفمبر • ديسمبر) وكشف الإنتاج إلى 24-12-2026 بدقة 100%' }]
+      audit: [{ time: nowStamp(), user: 'النظام', action: 'تهيئة النظام وتفريغ مصروفات الربع الرابع 2026 (ديسمبر المحدّث: 450,206,901 ر.ي) والإنتاج (يونيو–ديسمبر) بدقة 100%' }]
     };
     for (const sp of SEED_PERIODS) injectSeedPeriod(fresh, sp);
     if (window.RM_SEED && window.RM_SEED.SEED_PRODUCTIONS) {
@@ -175,6 +192,7 @@
   function migrateDb(targetDb) {
     let changed = false;
     if (!Array.isArray(targetDb.productions)) { targetDb.productions = []; changed = true; }
+    if (!Array.isArray(targetDb.appliedPeriodRevs)) { targetDb.appliedPeriodRevs = []; changed = true; }
     for (const cat of DEFAULT_CATEGORIES) {
       if (!targetDb.categories.some(c => c.key === cat.key)) {
         const insertAt = Math.min(cat.id - 1, targetDb.categories.length);
@@ -183,9 +201,15 @@
       }
     }
     for (const sp of SEED_PERIODS) {
-      if (!targetDb.periods.some(p => p.year === sp.year && p.month === sp.month)) {
-        injectSeedPeriod(targetDb, sp);
+      const revTag = `period_${sp.year}_${sp.month}_r${sp.rev || 1}`;
+      const exists = targetDb.periods.some(p => p.year === sp.year && p.month === sp.month);
+      if (!exists) {
+        injectSeedPeriod(targetDb, sp, false);
         targetDb.audit.unshift({ time: nowStamp(), user: 'النظام', action: `تفريغ بيانات كشف ${sp.label} بدقة 100%` });
+        changed = true;
+      } else if ((sp.rev || 1) > 1 && !targetDb.appliedPeriodRevs.includes(revTag)) {
+        injectSeedPeriod(targetDb, sp, true);
+        targetDb.audit.unshift({ time: nowStamp(), user: 'النظام', action: `تحديث صرفيات ${sp.label} وإلغاء الصرفيات السابقة تلقائياً (النسخة المحدّثة r${sp.rev})` });
         changed = true;
       }
     }
@@ -1976,8 +2000,8 @@
     if (err) err.classList.add('hidden');
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'جارٍ فك التشفير والتحقق...'; }
     try {
-      const needsProd = !db || !db.appliedProdBatches || !db.appliedProdBatches.includes('prod_2026_12_2026-12-24_r2') || !db.appliedProdBatches.includes('prod_2026_06_2026-06-30_r2');
-      if (!db || !db.periods || db.periods.length < 7 || needsProd) {
+      const needsUpgrade = !db || !db.appliedProdBatches || !db.appliedProdBatches.includes('prod_2026_12_2026-12-24_r2') || !db.appliedProdBatches.includes('prod_2026_06_2026-06-30_r2') || !db.appliedPeriodRevs || !db.appliedPeriodRevs.includes('period_2026_12_r2');
+      if (!db || !db.periods || db.periods.length < 7 || needsUpgrade) {
         if (!window.crypto || !window.crypto.subtle) throw new Error('يرجى فتح الرابط عبر HTTPS في متصفح Safari');
         const unlocked = await window.RMVaultUnlock(uname, pass);
         if (!unlocked) throw new Error('اسم المستخدم أو كلمة المرور غير صحيحة');
