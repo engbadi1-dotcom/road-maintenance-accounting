@@ -21,6 +21,7 @@
     more: 'التقارير والاستيراد وإدارة النظام',
     reports: 'التقارير الدورية والطباعة',
     importer: 'استيراد ملفات Excel / Word / PDF',
+    sync: 'تصدير وإرسال واستيراد قاعدة البيانات',
     structure: 'إدارة المراكز والفترات والبنود',
     users: 'المستخدمون والصلاحيات وسجل التدقيق',
   };
@@ -259,6 +260,8 @@
     repBucket: 12,
     repTemplate: 'full_sheet',
     importPreview: null,
+    syncPreview: null,
+    undoSnapshot: null,
   };
 
   // ==================== HELPERS & NATIVE BRIDGE ====================
@@ -284,13 +287,29 @@
     el.className = `toast ${type}`;
     el.textContent = msg;
     document.getElementById('toast-stack').appendChild(el);
-    setTimeout(() => el.remove(), 3000);
+    setTimeout(() => el.remove(), 3200);
+  }
+
+  function utf8ToB64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 8192) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    }
+    return btoa(bin);
+  }
+
+  function b64ToUtf8(b64) {
+    const bin = atob(b64.trim());
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
   }
 
   function downloadOrBridge(filename, mime, content, isBase64 = false) {
     if (window.AndroidBridge && typeof window.AndroidBridge.saveFile === 'function') {
       try {
-        const b64 = isBase64 ? content : btoa(unescape(encodeURIComponent(content)));
+        const b64 = isBase64 ? content : utf8ToB64(content);
         window.AndroidBridge.saveFile(filename, mime, b64);
         toast(`تم حفظ الملف في التنزيلات: ${filename}`);
         return;
@@ -310,8 +329,189 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url; a.download = filename; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast(`تم تصدير ${filename}`);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast(`تم حفظ الملف: ${filename}`);
+  }
+
+  async function shareFileOrDownload(filename, mime, textContent, title = 'قاعدة بيانات حسابات مراكز الصيانة') {
+    // 1. Native Android APK FileProvider Share (WhatsApp, Telegram, Bluetooth, Nearby Share, Files)
+    if (window.AndroidBridge && typeof window.AndroidBridge.shareFile === 'function') {
+      try {
+        window.AndroidBridge.shareFile(filename, mime, utf8ToB64(textContent));
+        toast('تم فتح قائمة الإرسال والمشاركة');
+        return;
+      } catch (e) {
+        toast('تعذرت المشاركة المباشرة، جارٍ الحفظ: ' + e.message, 'error');
+      }
+    }
+    // 2. Native iOS Safari / Mobile Web Share API with File Attachment (AirDrop, WhatsApp, Files)
+    try {
+      const file = new File([textContent], filename, { type: mime });
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ title, text: 'نسخة قاعدة بيانات نظام حسابات مراكز الصيانة', files: [file] });
+        toast('تمت مشاركة ملف قاعدة البيانات');
+        return;
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+    }
+    // 3. Clean download fallback on all browsers / offline webviews
+    downloadOrBridge(filename, mime, textContent, false);
+  }
+
+  function buildDbExportEnvelope(note = '') {
+    const dataCopy = JSON.parse(JSON.stringify(db));
+    const dataStr = JSON.stringify(dataCopy);
+    const totalProd = (dataCopy.productions || []).reduce((s, p) => s + Number(p.amount || 0), 0);
+    const progKeys = new Set((dataCopy.categories || []).filter(c => c.group === 'program').map(c => c.key));
+    const totalExp = (dataCopy.transactions || []).filter(t => progKeys.has(t.catKey)).reduce((s, t) => s + Number(t.amount || 0), 0);
+    return {
+      format: 'RoadMaintenanceDB',
+      version: '3.0.0',
+      exportedAt: nowStamp(),
+      exportedBy: ui.user ? ui.user.name : 'مدير النظام العام',
+      note: String(note || '').trim(),
+      checksum: simpleHash(dataStr),
+      stats: {
+        periods: (dataCopy.periods || []).length,
+        centers: (dataCopy.centers || []).length,
+        transactions: (dataCopy.transactions || []).length,
+        productions: (dataCopy.productions || []).length,
+        totalExp,
+        totalProd,
+      },
+      data: dataCopy,
+    };
+  }
+
+  function parseDbImportText(rawText) {
+    let txt = String(rawText || '').trim();
+    if (!txt) throw new Error('الملف أو الكود فارغ');
+    if (txt.startsWith('RMDB1:')) {
+      txt = b64ToUtf8(txt.slice(6));
+    }
+    const parsed = JSON.parse(txt);
+    let data, meta, checksumOk = true;
+    if (parsed && parsed.format === 'RoadMaintenanceDB' && parsed.data) {
+      data = parsed.data;
+      const actualHash = simpleHash(JSON.stringify(data));
+      checksumOk = !parsed.checksum || parsed.checksum === actualHash;
+      meta = {
+        version: parsed.version || '3.0.0',
+        exportedAt: parsed.exportedAt || 'غير محدد',
+        exportedBy: parsed.exportedBy || 'غير محدد',
+        note: parsed.note || '',
+        checksumOk,
+      };
+    } else if (parsed && Array.isArray(parsed.centers) && Array.isArray(parsed.periods)) {
+      data = parsed;
+      meta = { version: 'نسخة قديمة', exportedAt: 'غير محدد', exportedBy: 'ملف JSON', note: '', checksumOk: true };
+    } else {
+      throw new Error('صيغة ملف قاعدة البيانات غير صالحة — يرجى اختيار ملف مُصدّر من نظام حسابات مراكز الصيانة');
+    }
+    if (!Array.isArray(data.centers) || !Array.isArray(data.periods)) {
+      throw new Error('قاعدة البيانات المستوردة تفتقد المراكز أو الفترات');
+    }
+    if (!Array.isArray(data.transactions)) data.transactions = [];
+    if (!Array.isArray(data.productions)) data.productions = [];
+    if (!Array.isArray(data.categories)) data.categories = JSON.parse(JSON.stringify(DEFAULT_CATEGORIES));
+    if (!Array.isArray(data.audit)) data.audit = [];
+    const progKeys = new Set(data.categories.filter(c => c.group === 'program').map(c => c.key));
+    const stats = {
+      periods: data.periods.length,
+      centers: data.centers.length,
+      transactions: data.transactions.length,
+      productions: data.productions.length,
+      totalExp: data.transactions.filter(t => progKeys.has(t.catKey)).reduce((s, t) => s + Number(t.amount || 0), 0),
+      totalProd: data.productions.reduce((s, p) => s + Number(p.amount || 0), 0),
+    };
+    return { data, meta, stats };
+  }
+
+  function applyImportedDbReplace(incoming) {
+    ui.undoSnapshot = JSON.stringify(db);
+    db = JSON.parse(JSON.stringify(incoming.data));
+    if (!db.nextId || db.nextId < 5000) {
+      const maxId = Math.max(
+        1000,
+        ...(db.periods || []).map(x => Number(x.id || 0)),
+        ...(db.centers || []).map(x => Number(x.id || 0)),
+        ...(db.transactions || []).map(x => Number(x.id || 0)),
+        ...(db.productions || []).map(x => Number(x.id || 0))
+      );
+      db.nextId = maxId + 10;
+    }
+    db.periods.sort((a, b) => (b.year - a.year) || (b.month - a.month));
+    ui.periodId = db.periods[0]?.id || 1;
+    ui.year = db.periods[0]?.year || 2026;
+    ui.centerViewId = db.centers[0]?.id || 1;
+    logAudit(`استيراد قاعدة بيانات كاملة (استبدال): ${incoming.stats.periods} أشهر، ${incoming.stats.transactions} حركة صرف، ${incoming.stats.productions} سجل إنتاج (من ${incoming.meta.exportedBy})`);
+    saveDb();
+  }
+
+  function applyImportedDbMerge(incoming) {
+    ui.undoSnapshot = JSON.stringify(db);
+    const inc = incoming.data;
+    // 1. Merge categories
+    for (const c of (inc.categories || [])) {
+      if (!db.categories.some(x => x.key === c.key)) db.categories.push(JSON.parse(JSON.stringify(c)));
+    }
+    // 2. Map & merge centers by name
+    const cIdMap = new Map();
+    for (const c of (inc.centers || [])) {
+      const ex = db.centers.find(x => x.name === c.name) || db.centers.find(x => String(x.code) === String(c.code) && x.section === c.section);
+      if (ex) { cIdMap.set(c.id, ex.id); }
+      else {
+        const nid = db.nextId++;
+        db.centers.push({ ...c, id: nid });
+        cIdMap.set(c.id, nid);
+      }
+    }
+    // 3. Map & merge periods by (year, month)
+    const pIdMap = new Map();
+    let addedPeriods = 0;
+    for (const p of (inc.periods || [])) {
+      const ex = db.periods.find(x => x.year === p.year && x.month === p.month);
+      if (ex) { pIdMap.set(p.id, ex.id); }
+      else {
+        const nid = db.nextId++;
+        db.periods.push({ ...p, id: nid });
+        pIdMap.set(p.id, nid);
+        addedPeriods++;
+      }
+    }
+    db.periods.sort((a, b) => (b.year - a.year) || (b.month - a.month));
+    // 4. Merge non-duplicate transactions
+    const txSig = t => `${t.periodId}|${t.centerId}|${t.catKey}|${t.amount}|${t.ref || ''}|${t.date || ''}`;
+    const existingSigs = new Set(db.transactions.map(txSig));
+    let addedTx = 0;
+    for (const t of (inc.transactions || [])) {
+      const pid = pIdMap.get(t.periodId);
+      const cid = cIdMap.get(t.centerId);
+      if (!pid || !cid) continue;
+      const mapped = { ...t, id: db.nextId++, periodId: pid, centerId: cid };
+      const sig = txSig(mapped);
+      if (!existingSigs.has(sig)) {
+        db.transactions.unshift(mapped);
+        existingSigs.add(sig);
+        addedTx++;
+      }
+    }
+    // 5. Merge productions (replace-same-month if newer or absent)
+    let updatedProd = 0;
+    for (const pr of (inc.productions || [])) {
+      const pid = pIdMap.get(pr.periodId);
+      const cid = cIdMap.get(pr.centerId);
+      if (!pid || !cid || !pr.amount) continue;
+      const cur = db.productions.find(x => x.periodId === pid && x.centerId === cid);
+      if (!cur || (pr.date || '') >= (cur.date || '')) {
+        upsertProduction(db, { periodId: pid, centerId: cid, amount: pr.amount, qty: pr.qty || 0, unit: pr.unit || 'ر.ي', date: pr.date, time: pr.time, desc: pr.desc, user: pr.user, silent: true });
+        updatedProd++;
+      }
+    }
+    logAudit(`دمج ذكي لقاعدة بيانات مستوردة: +${addedPeriods} فترة، +${addedTx} حركة صرف، ${updatedProd} سجل إنتاج محدث`);
+    saveDb();
+    return { addedPeriods, addedTx, updatedProd };
   }
 
   function printOrBridge(title) {
@@ -331,7 +531,7 @@
       navigator.share({ title, text }).catch(() => {});
       return;
     }
-    navigator.clipboard?.writeText(text).then(() => toast('تم نسخ الملخص التنفيذي للحافظة')).catch(() => toast('تم تجهيز النص'));
+    navigator.clipboard?.writeText(text).then(() => toast('تم نسخ النص للحافظة')).catch(() => toast('تم تجهيز النص'));
   }
 
   // Hardware Back Button integration for Android APK
@@ -739,7 +939,7 @@
   // ==================== NAVIGATION & SHELL ====================
   function switchTab(tab) {
     ui.tab = tab;
-    const primaryTab = ['reports', 'importer', 'structure', 'users'].includes(tab) ? 'more' : tab;
+    const primaryTab = ['reports', 'importer', 'sync', 'structure', 'users'].includes(tab) ? 'more' : tab;
     document.querySelectorAll('#desktop-nav .sb-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     document.querySelectorAll('.bottom-nav .bn-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === primaryTab));
     document.getElementById('tb-title-desktop').textContent = TAB_TITLES[tab] || 'حسابات مراكز الصيانة';
@@ -800,6 +1000,7 @@
     else if (ui.tab === 'more') renderMoreHub(root, matrix);
     else if (ui.tab === 'reports') renderReports(root);
     else if (ui.tab === 'importer') renderImporter(root);
+    else if (ui.tab === 'sync') renderSync(root);
     else if (ui.tab === 'structure') renderStructure(root);
     else if (ui.tab === 'users') renderUsers(root);
   }
@@ -831,6 +1032,7 @@
               ? `إنتاج موثّق لعدد <strong class="num" style="color:#F3CE82;">${summary.prodCount}</strong> مركزاً وفرعاً • بانتظار كشف الصرفيات لهذه الفترة`
               : `الشامل مع بدلات الإدارة العامة: <strong class="num" style="color:#F3CE82;">${fmt(t.progTotal)}</strong> ر.ي • ${summary.activeCount} مركزاً نشطاً`}</div>
           </div>
+          <button type="button" class="btn btn-xs btn-gold no-print" data-qa="sync" style="align-self:flex-start;box-shadow:0 4px 12px rgba(0,0,0,0.22);">⇄ تصدير / استيراد البيانات</button>
         </div>
 
         <div class="hero-progress-wrap">
@@ -1618,6 +1820,10 @@
   function renderMoreHub(root, matrix) {
     root.innerHTML = `
       <div class="hub-grid">
+        <button type="button" class="hub-tile" data-go="sync" style="border-color:var(--gold);background:var(--gold-soft);">
+          <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>
+          <div><div class="hub-tile-title">تصدير وإرسال واستيراد قاعدة البيانات</div><div class="hub-tile-sub">حفظ وإرسال البيانات لأي جهاز أندرويد أو آيفون بدون إنترنت</div></div>
+        </button>
         <button type="button" class="hub-tile" data-go="reports">
           <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg></span>
           <div><div class="hub-tile-title">التقارير الدورية والطباعة PDF</div><div class="hub-tile-sub">تقارير شهرية، ربع سنوية، نصف سنوية، وسنوية</div></div>
@@ -1634,29 +1840,213 @@
           <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></span>
           <div><div class="hub-tile-title">المستخدمون وسجل التدقيق</div><div class="hub-tile-sub">إدارة الصلاحيات ومراقبة سجل الأمان</div></div>
         </button>
-        <button type="button" class="hub-tile" id="hub-backup">
-          <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>
-          <div><div class="hub-tile-title">نسخة احتياطية كاملة (JSON)</div><div class="hub-tile-sub">حفظ قاعدة البيانات أو مشاركتها بأمان</div></div>
-        </button>
-        <label class="hub-tile" style="cursor:pointer;">
-          <input id="hub-restore" type="file" accept=".json" class="hidden" />
-          <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></span>
-          <div><div class="hub-tile-title">استعادة نسخة احتياطية</div><div class="hub-tile-sub">استرجاع البيانات من ملف JSON محفوظ</div></div>
-        </label>
       </div>
     `;
     root.querySelectorAll('[data-go]').forEach(b => b.onclick = () => switchTab(b.dataset.go));
-    document.getElementById('hub-backup').onclick = () => {
-      downloadOrBridge(`road_maintenance_backup_${today()}.json`, 'application/json', JSON.stringify(db, null, 2), false);
+  }
+
+  // ==================== VIEW 5B: DATABASE EXPORT / SEND / IMPORT CENTER ====================
+  function renderSync(root) {
+    const dbBytes = new TextEncoder().encode(JSON.stringify(db)).length;
+    const dbKb = Math.max(1, Math.round(dbBytes / 1024));
+    const totalProd = (db.productions || []).reduce((s, p) => s + Number(p.amount || 0), 0);
+    const hasAndroidApkShare = !!(window.AndroidBridge && typeof window.AndroidBridge.shareSelfApk === 'function');
+    const prev = ui.syncPreview;
+
+    root.innerHTML = `
+      <!-- DB HEALTH OVERVIEW -->
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">حالة قاعدة البيانات المحلية (تعمل بدون إنترنت 100%)</h2>
+          <span class="badge b-success num">${dbKb} KB • v3.0</span>
+        </div>
+        <div class="card-body">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;">
+            <div class="insight-card"><div class="text-muted" style="font-size:11px;">الأشهر / الفترات</div><strong class="num" style="font-size:18px;">${db.periods.length}</strong></div>
+            <div class="insight-card"><div class="text-muted" style="font-size:11px;">المراكز والفروع</div><strong class="num" style="font-size:18px;">${db.centers.length}</strong></div>
+            <div class="insight-card"><div class="text-muted" style="font-size:11px;">حركات الصرف</div><strong class="num" style="font-size:18px;">${fmt(db.transactions.length)}</strong></div>
+            <div class="insight-card success"><div class="text-muted" style="font-size:11px;">سجلات الإنتاج</div><strong class="num text-gold" style="font-size:18px;">${db.productions.length}</strong><div class="text-muted num" style="font-size:10px;">${fmt(totalProd)} ر.ي</div></div>
+          </div>
+          ${ui.undoSnapshot ? `
+            <div class="flex-between" style="margin-top:10px;padding:10px 12px;background:var(--gold-soft);border:1px solid var(--gold);border-radius:10px;">
+              <span style="font-size:12.5px;font-weight:700;">تم حفظ نسخة أمان تلقائية قبل آخر استيراد</span>
+              <button type="button" id="sy-undo" class="btn btn-xs btn-danger">تراجع واستعادة النسخة السابقة</button>
+            </div>
+          ` : ''}
+        </div>
+      </section>
+
+      <div class="grid-2">
+        <!-- EXPORT & SEND CARD -->
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">1) تصدير وإرسال قاعدة البيانات</h2>
+            <span class="badge b-gold">لأي جهاز آخر</span>
+          </div>
+          <div class="card-body">
+            <p class="text-muted" style="font-size:12.5px;margin-top:0;line-height:1.6;">صدّر كامل قاعدة البيانات (الصرفيات، الإنتاج، المراكز، الأشهر، المستخدمين، وسجل التدقيق) كملف واحد موثّق بتوقيع سلامة، وأرسله مباشرة لأي جهاز أندرويد أو آيفون عبر واتساب أو AirDrop أو البلوتوث.</p>
+            <div class="field">
+              <label>ملاحظة تعريفية للنسخة المصدّرة (اختياري)</label>
+              <input id="sy-note" class="input" placeholder="مثال: تحديث ديسمبر 2026 — جهاز الإدارة العامة" />
+            </div>
+            <div style="display:flex;flex-direction:column;gap:9px;margin-top:10px;">
+              <button type="button" id="sy-share" class="btn btn-gold" style="width:100%;padding:12px;">
+                📤 تصدير وإرسال قاعدة البيانات الآن (واتساب / AirDrop / بلوتوث)
+              </button>
+              <button type="button" id="sy-download" class="btn btn-primary" style="width:100%;padding:11px;">
+                💾 حفظ ملف قاعدة البيانات في الجهاز (.json)
+              </button>
+              <button type="button" id="sy-copy-code" class="btn" style="width:100%;padding:10px;">
+                📋 نسخ كود النقل السريع (للإرسال كرسالة نصية)
+              </button>
+              ${hasAndroidApkShare ? `
+                <button type="button" id="sy-share-apk" class="btn" style="width:100%;padding:10px;border-color:var(--emerald-900);color:var(--emerald-900);">
+                  📱 إرسال نسخة التطبيق (APK) لجهاز أندرويد آخر بدون نت
+                </button>
+              ` : ''}
+            </div>
+          </div>
+        </section>
+
+        <!-- IMPORT & LOAD CARD -->
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">2) استيراد وتحميل قاعدة بيانات</h2>
+            <span class="badge b-info">من جهاز آخر</span>
+          </div>
+          <div class="card-body">
+            ${!can('write') ? '<div class="insight-card warning">صلاحيتك للعرض فقط — يتطلب الاستيراد حساب مدير أو محاسب.</div>' : `
+              <p class="text-muted" style="font-size:12.5px;margin-top:0;line-height:1.6;">اختر ملف قاعدة البيانات المستلم (<code>.json</code>) من التنزيلات أو الملفات، أو الصق كود النقل السريع، لمعاينة محتوياته وتأكيد التحميل.</p>
+              <label class="dropzone" style="padding:18px 12px;">
+                <input id="sy-file" type="file" accept=".json,application/json,text/plain,*/*" class="hidden" />
+                <div style="font-size:14px;font-weight:800;color:var(--emerald-900);">📂 اضغط لاختيار ملف قاعدة البيانات (.json)</div>
+                <div class="text-muted" style="font-size:11.5px;margin-top:4px;">متوافق مع جميع نسخ الأندرويد والآيفون والكمبيوتر</div>
+              </label>
+
+              <div class="field" style="margin-top:12px;">
+                <label>أو الصق كود النقل السريع (RMDB1:...)</label>
+                <div class="flex-gap">
+                  <input id="sy-code-in" class="input" style="flex:1;" placeholder="الصق الكود المنسوخ هنا..." />
+                  <button type="button" id="sy-parse-code" class="btn btn-sm btn-primary">معاينة</button>
+                </div>
+              </div>
+
+              ${prev ? `
+                <div style="margin-top:12px;padding:12px;border-radius:12px;border:1.5px solid var(--gold);background:var(--gold-soft);">
+                  <div class="flex-between" style="margin-bottom:6px;">
+                    <strong style="font-size:13px;">معاينة قاعدة البيانات المستوردة</strong>
+                    <span class="badge ${prev.meta.checksumOk ? 'b-success' : 'b-danger'}">${prev.meta.checksumOk ? '✓ ملف سليم وموثّق' : '⚠ تحقق من الملف'}</span>
+                  </div>
+                  <div style="font-size:12px;line-height:1.7;">
+                    <div><strong>المُرسل:</strong> ${esc(prev.meta.exportedBy)} • <span class="num">${esc(prev.meta.exportedAt)}</span></div>
+                    ${prev.meta.note ? `<div><strong>ملاحظة:</strong> ${esc(prev.meta.note)}</div>` : ''}
+                    <div><strong>المحتوى:</strong> <span class="num">${prev.stats.periods}</span> أشهر • <span class="num">${prev.stats.centers}</span> مركزاً • <span class="num">${fmt(prev.stats.transactions)}</span> حركة صرف • <span class="num">${prev.stats.productions}</span> سجل إنتاج</div>
+                    <div><strong>إجمالي المصروفات:</strong> <span class="num">${fmt(prev.stats.totalExp)} ر.ي</span> | <strong>الإنتاج:</strong> <span class="num text-gold">${fmt(prev.stats.totalProd)} ر.ي</span></div>
+                  </div>
+                  <div class="flex-gap" style="margin-top:10px;">
+                    <button type="button" id="sy-apply-replace" class="btn btn-sm btn-primary" style="flex:1;">استبدال كامل (تطابق 100%)</button>
+                    <button type="button" id="sy-apply-merge" class="btn btn-sm btn-gold" style="flex:1;">دمج ذكي (إضافة الجديد)</button>
+                    <button type="button" id="sy-cancel-prev" class="btn btn-sm">إلغاء</button>
+                  </div>
+                </div>
+              ` : ''}
+            `}
+          </div>
+        </section>
+      </div>
+
+      <!-- TRANSFER GUIDE -->
+      <section class="card">
+        <div class="card-head"><h3 class="card-title">دليل نقل التطبيق والبيانات بين الأندرويد والآيفون بدون نت</h3></div>
+        <div class="card-body" style="font-size:12.5px;line-height:1.85;color:var(--ink-2);">
+          <div><strong>1) نقل البيانات لأي جهاز آخر:</strong> اضغط <em>«تصدير وإرسال قاعدة البيانات الآن»</em> ← أرسل الملف عبر واتساب أو AirDrop أو البلوتوث ← في الجهاز الآخر افتح التطبيق ← <em>«تصدير واستيراد البيانات»</em> ← اختر الملف واضغط <em>«استبدال كامل»</em> أو <em>«دمج ذكي»</em>.</div>
+          <div><strong>2) نسخ التطبيق لأجهزة الأندرويد:</strong> انسخ ملف <code>حسابات_مراكز_الصيانة.apk</code> أو اضغط زر <em>«إرسال نسخة التطبيق (APK)»</em> من داخل تطبيق الأندرويد مباشرة للتثبيت على أي هاتف أندرويد بدون إنترنت.</div>
+          <div><strong>3) نسخ التطبيق لأجهزة الآيفون (بدون نت):</strong> انسخ ملف <code>حسابات_مراكز_الصيانة_آيفون_بدون_نت.html</code> عبر AirDrop أو واتساب أو تطبيق «الملفات (Files)» وافتحه مباشرة في الآيفون بدون أي حاجة للإنترنت.</div>
+        </div>
+      </section>
+    `;
+
+    const makeFilename = () => `حسابات_مراكز_الصيانة_${today()}.json`;
+    const getNote = () => document.getElementById('sy-note')?.value || '';
+
+    document.getElementById('sy-share').onclick = async () => {
+      const env = buildDbExportEnvelope(getNote());
+      const json = JSON.stringify(env, null, 2);
+      logAudit(`تصدير وإرسال قاعدة البيانات (${env.stats.periods} أشهر، ${env.stats.transactions} حركة)`);
+      saveDb();
+      await shareFileOrDownload(makeFilename(), 'application/json', json, 'قاعدة بيانات حسابات مراكز الصيانة');
     };
-    document.getElementById('hub-restore').onchange = async e => {
+
+    document.getElementById('sy-download').onclick = () => {
+      const env = buildDbExportEnvelope(getNote());
+      const json = JSON.stringify(env, null, 2);
+      logAudit(`حفظ نسخة قاعدة البيانات محلياً (${env.stats.periods} أشهر)`);
+      saveDb();
+      downloadOrBridge(makeFilename(), 'application/json', json, false);
+    };
+
+    document.getElementById('sy-copy-code').onclick = () => {
+      const env = buildDbExportEnvelope(getNote());
+      const code = 'RMDB1:' + utf8ToB64(JSON.stringify(env));
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code).then(() => toast('تم نسخ كود النقل السريع — الصقه في أي جهاز آخر')).catch(() => shareOrCopy('كود نقل قاعدة البيانات', code));
+      } else {
+        shareOrCopy('كود نقل قاعدة البيانات', code);
+      }
+    };
+
+    const apkBtn = document.getElementById('sy-share-apk');
+    if (apkBtn) apkBtn.onclick = () => {
+      try { window.AndroidBridge.shareSelfApk(); } catch (e) { toast('تعذرت مشاركة التطبيق: ' + e.message, 'error'); }
+    };
+
+    const undoBtn = document.getElementById('sy-undo');
+    if (undoBtn) undoBtn.onclick = () => {
+      if (!ui.undoSnapshot) return;
+      db = JSON.parse(ui.undoSnapshot);
+      ui.undoSnapshot = null;
+      saveDb();
+      toast('تم التراجع واستعادة النسخة السابقة بنجاح');
+      renderApp();
+    };
+
+    const fileIn = document.getElementById('sy-file');
+    if (fileIn) fileIn.onchange = async e => {
       const f = e.target.files[0]; if (!f) return;
       try {
-        const parsed = JSON.parse(await f.text());
-        if (!parsed.centers || !parsed.periods) throw new Error('ملف نسخة احتياطية غير صالح');
-        db = parsed; saveDb(); toast('تمت استعادة النسخة الاحتياطية بنجاح'); renderApp();
+        ui.syncPreview = parseDbImportText(await f.text());
+        toast('تمت قراءة ملف قاعدة البيانات — راجع الملخص ثم اختر طريقة التحميل');
+        renderApp();
       } catch (err) { toast(err.message, 'error'); }
     };
+
+    const parseBtn = document.getElementById('sy-parse-code');
+    if (parseBtn) parseBtn.onclick = () => {
+      try {
+        ui.syncPreview = parseDbImportText(document.getElementById('sy-code-in').value);
+        toast('تم التحقق من كود النقل بنجاح');
+        renderApp();
+      } catch (err) { toast(err.message, 'error'); }
+    };
+
+    const repBtn = document.getElementById('sy-apply-replace');
+    if (repBtn && prev) repBtn.onclick = () => {
+      applyImportedDbReplace(prev);
+      ui.syncPreview = null;
+      toast('تم تحميل قاعدة البيانات الجديدة بالكامل بنجاح ✓');
+      renderApp();
+    };
+
+    const mrgBtn = document.getElementById('sy-apply-merge');
+    if (mrgBtn && prev) mrgBtn.onclick = () => {
+      const res = applyImportedDbMerge(prev);
+      ui.syncPreview = null;
+      toast(`تم الدمج الذكي: +${res.addedPeriods} فترة، +${res.addedTx} صرف، ${res.updatedProd} إنتاج`);
+      renderApp();
+    };
+
+    const cnlBtn = document.getElementById('sy-cancel-prev');
+    if (cnlBtn) cnlBtn.onclick = () => { ui.syncPreview = null; renderApp(); };
   }
 
   // ==================== VIEW 6: PERIODIC REPORTS ====================
