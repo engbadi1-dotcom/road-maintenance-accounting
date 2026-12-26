@@ -387,10 +387,13 @@
   function parseDbImportText(rawText) {
     let txt = String(rawText || '').trim();
     if (!txt) throw new Error('الملف أو الكود فارغ');
-    if (txt.startsWith('RMDB1:')) {
-      txt = b64ToUtf8(txt.slice(6));
+    let parsed;
+    try {
+      if (txt.startsWith('RMDB1:')) txt = b64ToUtf8(txt.slice(6));
+      parsed = JSON.parse(txt);
+    } catch {
+      throw new Error('صيغة الملف أو كود النقل غير صالحة — تأكد من اختيار ملف (.json) صحيح أو نسخ الكود كاملاً');
     }
-    const parsed = JSON.parse(txt);
     let data, meta, checksumOk = true;
     if (parsed && parsed.format === 'RoadMaintenanceDB' && parsed.data) {
       data = parsed.data;
@@ -1865,7 +1868,7 @@
             <div class="insight-card"><div class="text-muted" style="font-size:11px;">الأشهر / الفترات</div><strong class="num" style="font-size:18px;">${db.periods.length}</strong></div>
             <div class="insight-card"><div class="text-muted" style="font-size:11px;">المراكز والفروع</div><strong class="num" style="font-size:18px;">${db.centers.length}</strong></div>
             <div class="insight-card"><div class="text-muted" style="font-size:11px;">حركات الصرف</div><strong class="num" style="font-size:18px;">${fmt(db.transactions.length)}</strong></div>
-            <div class="insight-card success"><div class="text-muted" style="font-size:11px;">سجلات الإنتاج</div><strong class="num text-gold" style="font-size:18px;">${db.productions.length}</strong><div class="text-muted num" style="font-size:10px;">${fmt(totalProd)} ر.ي</div></div>
+            <div class="insight-card success"><div class="text-muted" style="font-size:11px;">سجلات الإنتاج</div><strong class="num text-gold" style="font-size:18px;">${db.productions.length}</strong><div class="text-muted" style="font-size:10.5px;margin-top:2px;"><span class="num">${fmt(totalProd)}</span> ر.ي</div></div>
           </div>
           ${ui.undoSnapshot ? `
             <div class="flex-between" style="margin-top:10px;padding:10px 12px;background:var(--gold-soft);border:1px solid var(--gold);border-radius:10px;">
