@@ -143,9 +143,12 @@ button, input, select, textarea {
 }
 
 .auth-logo {
-  width: 72px;
-  height: 72px;
+  width: 88px;
+  height: 88px;
   border-radius: 20px;
+  background: #FFFFFF;
+  padding: 4px;
+  object-fit: contain;
   box-shadow: 0 10px 24px rgba(14, 50, 42, 0.25);
   margin-bottom: 12px;
 }
@@ -216,10 +219,13 @@ button, input, select, textarea {
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.sb-brand svg {
-  width: 40px;
-  height: 40px;
+.sb-brand svg, .sb-brand img {
+  width: 44px;
+  height: 44px;
   border-radius: 11px;
+  background: #FFFFFF;
+  padding: 2px;
+  object-fit: contain;
   flex-shrink: 0;
 }
 
@@ -312,7 +318,7 @@ button, input, select, textarea {
   min-width: 0;
 }
 
-.tb-brand-mobile svg { width: 32px; height: 32px; border-radius: 9px; flex-shrink: 0; }
+.tb-brand-mobile svg, .tb-brand-mobile img { width: 34px; height: 34px; border-radius: 9px; background: #FFFFFF; padding: 2px; object-fit: contain; flex-shrink: 0; }
 
 .tb-title {
   margin: 0;
