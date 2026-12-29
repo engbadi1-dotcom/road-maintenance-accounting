@@ -1101,3 +1101,80 @@ table.ledger tfoot td.sticky-col { z-index: 22; background: var(--surface-2); }
 .text-success { color: var(--success); }
 .text-danger { color: var(--danger); }
 .text-gold { color: var(--gold); }
+
+/* ==================== v3.3.0 BULK ENTRY & SETTINGS ==================== */
+.icon-btn.active {
+  background: var(--emerald-900);
+  color: #FFFFFF;
+  border-color: var(--emerald-900);
+}
+.ms-pill.ms-add {
+  border-style: dashed;
+  border-color: var(--gold);
+  color: var(--emerald-900);
+  background: var(--gold-soft);
+  font-weight: 800;
+}
+[data-theme="dark"] .ms-pill.ms-add { color: #F3CE82; }
+.ms-pill.ms-add:hover { background: var(--gold); color: #FFFFFF; border-style: solid; }
+
+.bulk-cell {
+  width: 112px;
+  min-width: 96px;
+  padding: 7px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: center;
+  direction: ltr;
+  transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
+}
+.bulk-cell:focus {
+  outline: none;
+  border-color: var(--emerald-900);
+  box-shadow: 0 0 0 3px var(--emerald-soft);
+  background: var(--surface);
+}
+.bulk-cell.prod-cell {
+  border-color: rgba(196, 139, 46, 0.55);
+  color: var(--gold);
+}
+.bulk-cell.modified {
+  border-color: var(--gold) !important;
+  background: var(--gold-soft) !important;
+  box-shadow: 0 0 0 2px rgba(196, 139, 46, 0.22);
+}
+.bulk-cell.cleared {
+  border-color: var(--danger) !important;
+  background: rgba(220, 38, 38, 0.08) !important;
+}
+.bulk-action-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  margin-top: 10px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1.5px solid var(--border-strong);
+}
+.settings-danger-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(220, 38, 38, 0.35);
+  background: rgba(220, 38, 38, 0.05);
+}
+.sb-brand-sub-dyn {
+  font-size: 11px;
+  color: #9BB5AC;
+}
+

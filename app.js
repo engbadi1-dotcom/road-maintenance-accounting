@@ -16,7 +16,7 @@
   const TAB_TITLES = {
     home: 'الرئيسية والملخص الذكي',
     ledger: 'كشف العهد والمصروفات والإنتاج',
-    entry: 'إدخال مستقل (عهدة / إنتاج شهري)',
+    entry: 'إدخال المصروفات (جماعي في الجدول / منفرد / إنتاج)',
     analytics: 'المقارنات والرسوم البيانية وعرض المركز',
     more: 'التقارير والاستيراد وإدارة النظام',
     reports: 'التقارير الدورية والطباعة',
@@ -24,6 +24,7 @@
     sync: 'تصدير وإرسال واستيراد قاعدة البيانات',
     structure: 'إدارة المراكز والفترات والبنود',
     users: 'المستخدمون والصلاحيات وسجل التدقيق',
+    settings: 'إعدادات التطبيق وإدارة البيانات',
   };
 
   function simpleHash(str) {
@@ -176,6 +177,16 @@
       productions: [],
       appliedProdBatches: [],
       appliedPeriodRevs: [],
+      deletedPeriodKeys: [],
+      userWiped: false,
+      settings: {
+        orgName: 'المؤسسة العامة للطرق والجسور',
+        deptName: 'الإدارة العامة لصيانة الطرق',
+        currency: 'ر.ي',
+        dieselPrice: 475,
+        defaultLedgerMode: 'auto',
+        showSupp: true
+      },
       users: [
         { id: 1, username: 'admin', name: 'مدير النظام العام', role: 'admin', passHash: simpleHash('Admin@2026'), active: true, phone: '' },
         { id: 2, username: 'accountant', name: 'المحاسب الرئيسي', role: 'accountant', passHash: simpleHash('Acc@2026'), active: true, phone: '' },
@@ -194,6 +205,18 @@
     let changed = false;
     if (!Array.isArray(targetDb.productions)) { targetDb.productions = []; changed = true; }
     if (!Array.isArray(targetDb.appliedPeriodRevs)) { targetDb.appliedPeriodRevs = []; changed = true; }
+    if (!Array.isArray(targetDb.deletedPeriodKeys)) { targetDb.deletedPeriodKeys = []; changed = true; }
+    if (!targetDb.settings || typeof targetDb.settings !== 'object') {
+      targetDb.settings = {
+        orgName: 'المؤسسة العامة للطرق والجسور',
+        deptName: 'الإدارة العامة لصيانة الطرق',
+        currency: 'ر.ي',
+        dieselPrice: 475,
+        defaultLedgerMode: 'auto',
+        showSupp: true
+      };
+      changed = true;
+    }
     for (const cat of DEFAULT_CATEGORIES) {
       if (!targetDb.categories.some(c => c.key === cat.key)) {
         const insertAt = Math.min(cat.id - 1, targetDb.categories.length);
@@ -201,21 +224,25 @@
         changed = true;
       }
     }
-    for (const sp of SEED_PERIODS) {
-      const revTag = `period_${sp.year}_${sp.month}_r${sp.rev || 1}`;
-      const exists = targetDb.periods.some(p => p.year === sp.year && p.month === sp.month);
-      if (!exists) {
-        injectSeedPeriod(targetDb, sp, false);
-        targetDb.audit.unshift({ time: nowStamp(), user: 'النظام', action: `تفريغ بيانات كشف ${sp.label} بدقة 100%` });
-        changed = true;
-      } else if ((sp.rev || 1) > 1 && !targetDb.appliedPeriodRevs.includes(revTag)) {
-        injectSeedPeriod(targetDb, sp, true);
-        targetDb.audit.unshift({ time: nowStamp(), user: 'النظام', action: `تحديث صرفيات ${sp.label} وإلغاء الصرفيات السابقة تلقائياً (النسخة المحدّثة r${sp.rev})` });
-        changed = true;
+    if (!targetDb.userWiped) {
+      for (const sp of SEED_PERIODS) {
+        const pKey = `${sp.year}-${sp.month}`;
+        if (targetDb.deletedPeriodKeys.includes(pKey)) continue;
+        const revTag = `period_${sp.year}_${sp.month}_r${sp.rev || 1}`;
+        const exists = targetDb.periods.some(p => p.year === sp.year && p.month === sp.month);
+        if (!exists) {
+          injectSeedPeriod(targetDb, sp, false);
+          targetDb.audit.unshift({ time: nowStamp(), user: 'النظام', action: `تفريغ بيانات كشف ${sp.label} بدقة 100%` });
+          changed = true;
+        } else if ((sp.rev || 1) > 1 && !targetDb.appliedPeriodRevs.includes(revTag)) {
+          injectSeedPeriod(targetDb, sp, true);
+          targetDb.audit.unshift({ time: nowStamp(), user: 'النظام', action: `تحديث صرفيات ${sp.label} وإلغاء الصرفيات السابقة تلقائياً (النسخة المحدّثة r${sp.rev})` });
+          changed = true;
+        }
       }
-    }
-    if (window.RM_SEED && window.RM_SEED.SEED_PRODUCTIONS) {
-      if (injectSeedProductions(targetDb, window.RM_SEED.SEED_PRODUCTIONS)) changed = true;
+      if (window.RM_SEED && window.RM_SEED.SEED_PRODUCTIONS) {
+        if (injectSeedProductions(targetDb, window.RM_SEED.SEED_PRODUCTIONS)) changed = true;
+      }
     }
     return changed;
   }
@@ -230,8 +257,13 @@
   }
   db = loadLocalDb();
   function saveDb() {
+    if (!db) return;
     try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch {}
   }
+
+  const initLedgerMode = (db?.settings && db?.settings.defaultLedgerMode && db?.settings.defaultLedgerMode !== 'auto')
+    ? db?.settings.defaultLedgerMode
+    : (window.innerWidth <= 820 ? 'cards' : 'table');
 
   const ui = {
     user: null,
@@ -240,16 +272,21 @@
     periodId: db?.periods?.[0]?.id || 1,
     year: db?.periods?.[0]?.year || 2026,
     bucket: 4,
-    ledgerMode: window.innerWidth <= 820 ? 'cards' : 'table',
+    ledgerMode: initLedgerMode,
     inlineEdit: false,
     search: '',
     sectionFilter: 'all',
-    showSupp: true,
-    entryType: 'tx', // tx | prod
+    showSupp: db?.settings ? db?.settings.showSupp !== false : true,
+    entryType: 'bulk', // bulk | tx | prod
+    bulkPid: null,
+    bulkSec: 'main_proc',
+    bulkSearch: '',
+    bulkCols: 'all',
+    bulkMode: 'modified',
     analyticsSub: 'compare', // compare | charts | center
     centerViewId: db?.centers?.[0]?.id || 1,
     cmpGran: 'monthly',
-    cmpMetric: 'both',
+    cmpMetric: 'both', // both | prod | exp
     cmpCenters: [],
     cmpChartType: 'bar',
     chartDataset: 'exp_vs_prod',
@@ -939,12 +976,183 @@
     downloadOrBridge(`road_maintenance_${today()}.csv`, 'text/csv;charset=utf-8', csv, false);
   }
 
+  // ==================== v3.3.0 PERIODS, EXPRESSION & WIPE HELPERS ====================
+  function arabicMonthOptionsHtml(selectedMonth = 1) {
+    let html = '';
+    for (let m = 1; m <= 12; m++) {
+      html += `<option value="${m}" ${m === Number(selectedMonth) ? 'selected' : ''}>${m} — ${esc(ARABIC_MONTHS[m] || m)}</option>`;
+    }
+    return html;
+  }
+
+  function addPeriodMonth(year, month, switchToNew = true) {
+    const y = Number(year), m = Number(month);
+    if (!Number.isInteger(y) || y < 2000 || y > 2100 || !Number.isInteger(m) || m < 1 || m > 12) {
+      toast('يرجى إدخال سنة وشهر صحيحين (2000–2100)', 'error');
+      return null;
+    }
+    const existing = db.periods.find(p => p.year === y && p.month === m);
+    if (existing) {
+      if (switchToNew) { ui.scope = 'monthly'; ui.periodId = existing.id; ui.year = y; ui.bulkPid = existing.id; }
+      toast(`الفترة ${existing.label} موجودة مسبقاً — تم فتحها`);
+      return existing;
+    }
+    const pKey = `${y}-${m}`;
+    db.deletedPeriodKeys = (db.deletedPeriodKeys || []).filter(k => k !== pKey);
+    const created = {
+      id: db.nextId++,
+      year: y,
+      month: m,
+      label: `${ARABIC_MONTHS[m]} ${y}`,
+      disbursed: 0,
+      dieselPrice: Number(db.settings?.dieselPrice || 475),
+      notes: ''
+    };
+    db.periods.push(created);
+    db.periods.sort((a, b) => (b.year - a.year) || (b.month - a.month));
+    if (switchToNew) { ui.scope = 'monthly'; ui.periodId = created.id; ui.year = y; ui.bulkPid = created.id; }
+    logAudit(`إضافة فترة جديدة: ${created.label}`);
+    saveDb();
+    toast(`تمت إضافة ${created.label} بنجاح ✓`);
+    return created;
+  }
+
+  function addFullYear(year, switchToFirst = true) {
+    const y = Number(year);
+    if (!Number.isInteger(y) || y < 2000 || y > 2100) {
+      toast('يرجى إدخال سنة صحيحة (2000–2100)', 'error');
+      return 0;
+    }
+    let added = 0;
+    let firstCreated = null;
+    for (let m = 1; m <= 12; m++) {
+      if (!db.periods.some(p => p.year === y && p.month === m)) {
+        const pKey = `${y}-${m}`;
+        db.deletedPeriodKeys = (db.deletedPeriodKeys || []).filter(k => k !== pKey);
+        const created = {
+          id: db.nextId++,
+          year: y,
+          month: m,
+          label: `${ARABIC_MONTHS[m]} ${y}`,
+          disbursed: 0,
+          dieselPrice: Number(db.settings?.dieselPrice || 475),
+          notes: ''
+        };
+        db.periods.push(created);
+        if (!firstCreated) firstCreated = created;
+        added++;
+      }
+    }
+    db.periods.sort((a, b) => (b.year - a.year) || (b.month - a.month));
+    if (added > 0) {
+      if (switchToFirst && firstCreated) {
+        ui.scope = 'monthly';
+        ui.periodId = firstCreated.id;
+        ui.year = y;
+        ui.bulkPid = firstCreated.id;
+      }
+      logAudit(`إضافة سنة كاملة ${y} (${added} شهراً جديداً)`);
+      saveDb();
+      toast(`تمت إضافة سنة ${y} كاملة (${added} شهراً جديداً) ✓`);
+    } else {
+      toast(`جميع أشهر سنة ${y} موجودة مسبقاً`);
+    }
+    return added;
+  }
+
+  function openAddPeriodSheet(onAdded) {
+    if (!(can('write') || can('structure'))) {
+      toast('صلاحيتك للعرض فقط ولا تسمح بإضافة فترات جديدة', 'error');
+      return;
+    }
+    const maxY = db.periods.length ? Math.max(...db.periods.map(p => p.year)) : 2026;
+    const latest = [...db.periods].sort((a, b) => (b.year - a.year) || (b.month - a.month))[0];
+    let defY = latest ? latest.year : 2026;
+    let defM = latest ? latest.month + 1 : 1;
+    if (defM > 12) { defM = 1; defY++; }
+
+    openSheet('إضافة شهر أو سنة جديدة', `
+      <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:12px;line-height:1.6;">
+        أضف شهراً واحداً أو سنة مالية كاملة (12 شهراً) للبدء في تفريغ المصروفات والإنتاج مباشرة.
+      </div>
+      <div class="grid-2" style="margin-bottom:10px;">
+        <div class="field">
+          <label>السنة الميلادية</label>
+          <input id="ap-year" type="number" min="2000" max="2100" class="input num" value="${defY}" />
+        </div>
+        <div class="field">
+          <label>الشهر</label>
+          <select id="ap-month" class="select">${arabicMonthOptionsHtml(defM)}</select>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <button type="button" id="ap-add-one" class="btn btn-primary" style="width:100%;padding:11px;">+ إضافة الشهر المحدد وفتحه</button>
+        <button type="button" id="ap-add-year" class="btn btn-gold" style="width:100%;padding:11px;">+ إضافة سنة كاملة (12 شهراً دفعة واحدة)</button>
+        <button type="button" id="ap-add-next-year" class="btn" style="width:100%;">+ إضافة سنة ${maxY + 1} كاملة سريعاً</button>
+      </div>
+    `);
+
+    document.getElementById('ap-add-one').onclick = () => {
+      const p = addPeriodMonth(document.getElementById('ap-year').value, document.getElementById('ap-month').value, true);
+      if (p) { closeSheet(); if (onAdded) onAdded(p); renderApp(); }
+    };
+    document.getElementById('ap-add-year').onclick = () => {
+      addFullYear(document.getElementById('ap-year').value, true);
+      closeSheet(); if (onAdded) onAdded(); renderApp();
+    };
+    document.getElementById('ap-add-next-year').onclick = () => {
+      addFullYear(maxY + 1, true);
+      closeSheet(); if (onAdded) onAdded(); renderApp();
+    };
+  }
+
+  function parseCellExpr(raw) {
+    if (raw === null || raw === undefined) return { sum: 0, parts: [], valid: true };
+    const normalized = String(raw)
+      .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0))
+      .replace(/[,،\s\u200f\u200e\u2066\u2069]/g, '')
+      .replace(/^=+/, '');
+    if (!normalized) return { sum: 0, parts: [], valid: true };
+    if (!/^[+\-]?\d+(\.\d+)?([+\-]\d+(\.\d+)?)*$/.test(normalized)) {
+      return { sum: NaN, parts: [], valid: false };
+    }
+    const tokens = normalized.match(/[+\-]?\d+(\.\d+)?/g) || [];
+    const parts = tokens.map(Number).filter(n => Number.isFinite(n) && n !== 0);
+    const sum = parts.reduce((a, b) => a + b, 0);
+    return { sum, parts, valid: true };
+  }
+
+  function openConfirmWipeSheet({ title, message, confirmLabel, onConfirm }) {
+    openSheet(title, `
+      <div class="settings-danger-box" style="margin-bottom:14px;">
+        <div style="font-weight:800;color:var(--danger);margin-bottom:6px;">⚠ تأكيد عملية المسح</div>
+        <div style="font-size:13px;line-height:1.7;">${esc(message)}</div>
+        <div class="text-muted" style="font-size:11.5px;margin-top:8px;">سيتم حفظ نسخة أمان تلقائية تتيح لك التراجع بضغطة زر واحدة من شاشة الإعدادات أو التصدير.</div>
+      </div>
+      <div class="flex-gap">
+        <button type="button" id="cw-go" class="btn btn-danger" style="flex:1;padding:11px;">${esc(confirmLabel)}</button>
+        <button type="button" id="cw-cancel" class="btn" style="flex:1;padding:11px;">إلغاء</button>
+      </div>
+    `);
+    document.getElementById('cw-cancel').onclick = closeSheet;
+    document.getElementById('cw-go').onclick = () => {
+      ui.undoSnapshot = JSON.stringify(db);
+      closeSheet();
+      onConfirm();
+      saveDb();
+      renderApp();
+    };
+  }
+
   // ==================== NAVIGATION & SHELL ====================
   function switchTab(tab) {
     ui.tab = tab;
-    const primaryTab = ['reports', 'importer', 'sync', 'structure', 'users'].includes(tab) ? 'more' : tab;
+    const primaryTab = ['reports', 'importer', 'sync', 'structure', 'users', 'settings'].includes(tab) ? 'more' : tab;
     document.querySelectorAll('#desktop-nav .sb-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     document.querySelectorAll('.bottom-nav .bn-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === primaryTab));
+    const btnSet = document.getElementById('btn-settings');
+    if (btnSet) btnSet.classList.toggle('active', tab === 'settings');
     document.getElementById('tb-title-desktop').textContent = TAB_TITLES[tab] || 'حسابات مراكز الصيانة';
     document.getElementById('tb-mobile-sub').textContent = TAB_TITLES[tab] || '';
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -959,17 +1167,22 @@
       const isActive = ui.scope === 'monthly' && ui.periodId === p.id;
       return `<button type="button" class="ms-pill ${isActive ? 'active' : ''}" data-ms-pid="${p.id}">${esc(p.label)}</button>`;
     });
-    const isQ4 = ui.scope === 'quarterly' && ui.year === 2026 && ui.bucket === 4;
-    const isQ3 = ui.scope === 'quarterly' && ui.year === 2026 && ui.bucket === 3;
-    const isH2 = ui.scope === 'semiannual' && ui.year === 2026 && ui.bucket === 2;
-    const isAnn = ui.scope === 'annual' && ui.year === 2026;
-    const q4Cnt = periods.filter(p => p.year === 2026 && p.month >= 10 && p.month <= 12).length;
-    const q3Cnt = periods.filter(p => p.year === 2026 && p.month >= 7 && p.month <= 9).length;
-    const h2Cnt = periods.filter(p => p.year === 2026 && p.month >= 7 && p.month <= 12).length;
-    if (q4Cnt) pills.push(`<button type="button" class="ms-pill ms-q ${isQ4 ? 'active' : ''}" data-ms-q="4">الربع الرابع 2026 (${q4Cnt} أشهر)</button>`);
-    if (q3Cnt) pills.push(`<button type="button" class="ms-pill ms-q ${isQ3 ? 'active' : ''}" data-ms-q="3">الربع الثالث 2026 (${q3Cnt} أشهر)</button>`);
-    if (h2Cnt >= 4) pills.push(`<button type="button" class="ms-pill ms-q ${isH2 ? 'active' : ''}" data-ms-h="2">النصف الثاني 2026 (${h2Cnt} أشهر)</button>`);
-    pills.push(`<button type="button" class="ms-pill ms-q ${isAnn ? 'active' : ''}" data-ms-yr="2026">إجمالي سنة 2026 (${periods.filter(p => p.year === 2026).length} أشهر)</button>`);
+    const yr = ui.year || periods[0]?.year || 2026;
+    const yrPeriods = periods.filter(p => p.year === yr);
+    const isQ4 = ui.scope === 'quarterly' && ui.year === yr && ui.bucket === 4;
+    const isQ3 = ui.scope === 'quarterly' && ui.year === yr && ui.bucket === 3;
+    const isH2 = ui.scope === 'semiannual' && ui.year === yr && ui.bucket === 2;
+    const isAnn = ui.scope === 'annual' && ui.year === yr;
+    const q4Cnt = yrPeriods.filter(p => p.month >= 10 && p.month <= 12).length;
+    const q3Cnt = yrPeriods.filter(p => p.month >= 7 && p.month <= 9).length;
+    const h2Cnt = yrPeriods.filter(p => p.month >= 7 && p.month <= 12).length;
+    if (q4Cnt) pills.push(`<button type="button" class="ms-pill ms-q ${isQ4 ? 'active' : ''}" data-ms-q="4">الربع الرابع ${yr} (${q4Cnt} أشهر)</button>`);
+    if (q3Cnt) pills.push(`<button type="button" class="ms-pill ms-q ${isQ3 ? 'active' : ''}" data-ms-q="3">الربع الثالث ${yr} (${q3Cnt} أشهر)</button>`);
+    if (h2Cnt >= 4) pills.push(`<button type="button" class="ms-pill ms-q ${isH2 ? 'active' : ''}" data-ms-h="2">النصف الثاني ${yr} (${h2Cnt} أشهر)</button>`);
+    if (yrPeriods.length) pills.push(`<button type="button" class="ms-pill ms-q ${isAnn ? 'active' : ''}" data-ms-yr="${yr}">إجمالي سنة ${yr} (${yrPeriods.length} أشهر)</button>`);
+    if (can('write') || can('structure')) {
+      pills.push(`<button type="button" class="ms-pill ms-add" data-ms-add="1">+ شهر / سنة</button>`);
+    }
     el.innerHTML = pills.join('');
 
     el.querySelectorAll('[data-ms-pid]').forEach(b => b.onclick = () => {
@@ -979,14 +1192,20 @@
       if (p) ui.year = p.year;
       renderApp();
     });
-    el.querySelectorAll('[data-ms-q]').forEach(b => b.onclick = () => { ui.scope = 'quarterly'; ui.year = 2026; ui.bucket = Number(b.dataset.msQ); renderApp(); });
-    el.querySelectorAll('[data-ms-h]').forEach(b => b.onclick = () => { ui.scope = 'semiannual'; ui.year = 2026; ui.bucket = Number(b.dataset.msH); renderApp(); });
+    el.querySelectorAll('[data-ms-q]').forEach(b => b.onclick = () => { ui.scope = 'quarterly'; ui.year = yr; ui.bucket = Number(b.dataset.msQ); renderApp(); });
+    el.querySelectorAll('[data-ms-h]').forEach(b => b.onclick = () => { ui.scope = 'semiannual'; ui.year = yr; ui.bucket = Number(b.dataset.msH); renderApp(); });
     const yrBtn = el.querySelector('[data-ms-yr]');
-    if (yrBtn) yrBtn.onclick = () => { ui.scope = 'annual'; ui.year = 2026; renderApp(); };
+    if (yrBtn) yrBtn.onclick = () => { ui.scope = 'annual'; ui.year = Number(yrBtn.dataset.msYr); renderApp(); };
+    const addBtn = el.querySelector('[data-ms-add]');
+    if (addBtn) addBtn.onclick = () => openAddPeriodSheet();
   }
 
   function renderApp() {
     if (!ui.user) return;
+    if (db.settings && db.settings.orgName) {
+      const sbSub = document.querySelector('.sb-sub');
+      if (sbSub) sbSub.textContent = db.settings.orgName;
+    }
     renderMonthStrip();
     const periods = getActivePeriods();
     const matrix = computeMatrix(periods);
@@ -1006,6 +1225,7 @@
     else if (ui.tab === 'sync') renderSync(root);
     else if (ui.tab === 'structure') renderStructure(root);
     else if (ui.tab === 'users') renderUsers(root);
+    else if (ui.tab === 'settings') renderSettings(root);
   }
 
   // ==================== VIEW 1: HOME (EXECUTIVE HERO + SMART SUMMARY) ====================
@@ -1227,8 +1447,9 @@
             <button type="button" class="seg-btn ${ui.ledgerMode === 'table' ? 'active' : ''}" data-lmode="table">الجدول التفصيلي الكامل</button>
           </div>
           <div class="flex-gap">
+            ${can('write') ? `<button type="button" id="l-bulk" class="btn btn-sm btn-gold">✎ إدخال جماعي في الجدول</button>` : ''}
             ${ui.ledgerMode === 'table' && singleP && can('write') ? `
-              <button type="button" id="l-inline" class="btn btn-sm ${ui.inlineEdit ? 'btn-gold' : ''}">${ui.inlineEdit ? '✓ إدخال مباشر مُفعّل' : '✎ إدخال مباشر'}</button>
+              <button type="button" id="l-inline" class="btn btn-sm ${ui.inlineEdit ? 'btn-primary' : ''}">${ui.inlineEdit ? '✓ تعديل مباشر مُفعّل' : 'تعديل سريع'}</button>
             ` : ''}
             <button type="button" id="l-csv" class="btn btn-sm btn-primary">تصدير Excel</button>
           </div>
@@ -1367,6 +1588,12 @@
     document.getElementById('l-search').oninput = e => { ui.search = e.target.value; renderApp(); };
     document.getElementById('l-sec').onchange = e => { ui.sectionFilter = e.target.value; renderApp(); };
     document.getElementById('l-csv').onclick = () => exportCsv(matrix);
+    const bulkBtn = document.getElementById('l-bulk');
+    if (bulkBtn) bulkBtn.onclick = () => {
+      ui.bulkPid = singleP ? singleP.id : (ui.periodId || db.periods[0]?.id);
+      ui.entryType = 'bulk';
+      switchTab('entry');
+    };
     const inBtn = document.getElementById('l-inline');
     if (inBtn) inBtn.onclick = () => { ui.inlineEdit = !ui.inlineEdit; renderApp(); };
 
@@ -1404,20 +1631,169 @@
     if (ns && singleP) ns.onclick = () => { singleP.notes = document.getElementById('period-note').value; saveDb(); toast('تم حفظ الملاحظة'); };
   }
 
-  // ==================== VIEW 3: STANDALONE ENTRY (VOUCHER & PRODUCTION) ====================
+  // ==================== VIEW 3: BULK TABLE ENTRY & STANDALONE ENTRY ====================
   function renderEntry(root) {
-    const activePid = ui.periodId || db.periods[0]?.id;
+    const activePid = ui.bulkPid && db.periods.some(p => p.id === ui.bulkPid)
+      ? ui.bulkPid
+      : (ui.periodId && db.periods.some(p => p.id === ui.periodId) ? ui.periodId : db.periods[0]?.id);
+    ui.bulkPid = activePid;
+    const bulkPeriod = db.periods.find(p => p.id === activePid) || db.periods[0];
     const recent = db.transactions.slice(0, 20);
+    const progCats = db.categories.filter(c => c.group === 'program');
+    const coreKeys = ['work_custody', 'admin_payroll', 'diesel'];
+
+    let visibleCats = progCats;
+    let showProdCol = true;
+    if (ui.bulkCols === 'core') {
+      visibleCats = progCats.filter(c => coreKeys.includes(c.key));
+      showProdCol = true;
+    } else if (ui.bulkCols === 'prod_only') {
+      visibleCats = [];
+      showProdCol = true;
+    } else if (ui.bulkCols !== 'all') {
+      const one = db.categories.find(c => c.key === ui.bulkCols);
+      visibleCats = one ? [one] : progCats;
+      showProdCol = false;
+    }
+
+    const bulkMat = bulkPeriod ? computeMatrix([bulkPeriod]) : { rows: [], totals: { progTotal: 0, prodTotal: 0, byCat: {} } };
+    const bulkRows = bulkMat.rows.filter(r => {
+      if (ui.bulkSec === 'main_proc' && r.center.section === 'admin_extra') return false;
+      if (ui.bulkSec === 'main' && r.center.section !== 'main') return false;
+      if (ui.bulkSec === 'procurement' && r.center.section !== 'procurement') return false;
+      if (ui.bulkSec === 'admin_extra' && r.center.section !== 'admin_extra') return false;
+      if (ui.bulkSearch && !r.center.name.includes(ui.bulkSearch.trim())) return false;
+      return true;
+    });
+
     root.innerHTML = `
       <div class="card">
         <div class="card-head">
-          <div class="segmented" style="width:100%;display:grid;grid-template-columns:1fr 1fr;">
-            <button type="button" class="seg-btn ${ui.entryType === 'tx' ? 'active' : ''}" data-etype="tx">سند صرف عهدة مستقل</button>
-            <button type="button" class="seg-btn ${ui.entryType === 'prod' ? 'active' : ''}" data-etype="prod">تسجيل إنتاج شهري</button>
+          <div class="segmented" style="width:100%;display:grid;grid-template-columns:1.25fr 1fr 1fr;">
+            <button type="button" class="seg-btn ${ui.entryType === 'bulk' ? 'active' : ''}" data-etype="bulk">✎ إدخال جماعي بالجدول</button>
+            <button type="button" class="seg-btn ${ui.entryType === 'tx' ? 'active' : ''}" data-etype="tx">سند صرف منفرد</button>
+            <button type="button" class="seg-btn ${ui.entryType === 'prod' ? 'active' : ''}" data-etype="prod">إنتاج شهري</button>
           </div>
         </div>
         <div class="card-body">
-          ${!can('write') ? '<div class="insight-card warning">صلاحيتك الحالية للعرض فقط ولا تسمح بإضافة قيود.</div>' : ui.entryType === 'tx' ? `
+          ${!can('write') ? '<div class="insight-card warning">صلاحيتك الحالية للعرض فقط ولا تسمح بإضافة أو تعديل القيود.</div>' : ui.entryType === 'bulk' ? `
+            ${ui.undoSnapshot ? `
+              <div class="flex-between" style="margin-bottom:10px;padding:9px 12px;background:var(--gold-soft);border:1px solid var(--gold);border-radius:10px;">
+                <span style="font-size:12px;font-weight:700;">تم حفظ نسخة أمان تلقائية قبل آخر عملية حفظ جماعي</span>
+                <button type="button" id="bk-undo" class="btn btn-xs btn-danger">↺ تراجع واستعادة</button>
+              </div>
+            ` : ''}
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:10px;">
+              <div class="field" style="margin:0;">
+                <label>الشهر / الفترة المستهدفة</label>
+                <div class="flex-gap" style="flex-wrap:nowrap;">
+                  <select id="bk-pid" class="select" style="flex:1;">${db.periods.map(p => `<option value="${p.id}" ${p.id === activePid ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select>
+                  <button type="button" id="bk-add-p" class="btn btn-sm btn-gold" title="إضافة شهر أو سنة جديدة">+ شهر</button>
+                </div>
+              </div>
+              <div class="field" style="margin:0;">
+                <label>نطاق المراكز المعروضة</label>
+                <select id="bk-sec" class="select">
+                  <option value="main_proc" ${ui.bulkSec === 'main_proc' ? 'selected' : ''}>مراكز الصيانة والمشتريات (46)</option>
+                  <option value="all" ${ui.bulkSec === 'all' ? 'selected' : ''}>الجدول بالكامل مع البدلات (${db.centers.length})</option>
+                  <option value="main" ${ui.bulkSec === 'main' ? 'selected' : ''}>مراكز الصيانة فقط</option>
+                  <option value="procurement" ${ui.bulkSec === 'procurement' ? 'selected' : ''}>مشتريات ومشاريع فقط</option>
+                  <option value="admin_extra" ${ui.bulkSec === 'admin_extra' ? 'selected' : ''}>بدلات وإدارة عامة فقط</option>
+                </select>
+              </div>
+              <div class="field" style="margin:0;">
+                <label>الأعمدة المعروضة للإدخال</label>
+                <select id="bk-cols" class="select">
+                  <option value="all" ${ui.bulkCols === 'all' ? 'selected' : ''}>كل بنود الصرف + الإنتاج</option>
+                  <option value="core" ${ui.bulkCols === 'core' ? 'selected' : ''}>البنود الأساسية (عهدة/إداري/ديزل) + إنتاج</option>
+                  <option value="prod_only" ${ui.bulkCols === 'prod_only' ? 'selected' : ''}>عمود الإنتاج الشهري فقط</option>
+                  ${db.categories.map(c => `<option value="${c.key}" ${ui.bulkCols === c.key ? 'selected' : ''}>بند واحد: ${esc(c.name)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="field" style="margin:0;">
+                <label>بحث سريع عن مركز</label>
+                <input id="bk-search" class="input" placeholder="اكتب اسم المركز..." value="${esc(ui.bulkSearch)}" />
+              </div>
+            </div>
+
+            <div class="grid-3" style="margin-bottom:10px;">
+              <div class="field" style="margin:0;">
+                <label>طريقة الحفظ</label>
+                <select id="bk-mode" class="select">
+                  <option value="modified" ${ui.bulkMode === 'modified' ? 'selected' : ''}>تحديث الخلايا المعدّلة فقط (آمن)</option>
+                  <option value="replace" ${ui.bulkMode === 'replace' ? 'selected' : ''}>تفريغ واستبدال كامل مصروفات المراكز المعروضة</option>
+                </select>
+              </div>
+              <div class="field" style="margin:0;">
+                <label>تاريخ التوثيق</label>
+                <input id="bk-date" type="date" class="input" value="${today()}" />
+              </div>
+              <div class="field" style="margin:0;">
+                <label>وصف / مرجع الإدخال الجماعي</label>
+                <input id="bk-desc" class="input" value="إدخال جماعي مباشر في جدول ${esc(bulkPeriod?.label || '')}" />
+              </div>
+            </div>
+
+            <div class="insight-card info" style="margin-bottom:10px;padding:9px 12px;font-size:12px;">
+              <strong>تلميح ذكي:</strong> فرّغ المبالغ مباشرة في أي خانة — يمكنك كتابة مبلغ واحد (مثل <code>1500000</code>) أو جمع عدة دفعات (مثل <code>1000000+500000</code>) وسيحسب الجدول الإجماليات فورياً ويفكّك الدفعات عند الحفظ!
+            </div>
+
+            <div class="flex-between" style="padding:8px 12px;border-radius:10px;background:var(--emerald-soft);margin-bottom:10px;font-size:12.5px;">
+              <span>إجمالي المصروف المعروض: <strong id="bk-grand" class="num" style="font-size:14.5px;color:var(--emerald-900);">${fmt(bulkRows.reduce((s, r) => s + visibleCats.reduce((a, c) => a + (r.vals[c.key] || 0), 0), 0))}</strong> ${esc(db.settings?.currency || 'ر.ي')}</span>
+              ${showProdCol ? `<span>إجمالي الإنتاج: <strong id="bk-prod-grand" class="num text-gold" style="font-size:14.5px;">${fmt(bulkRows.reduce((s, r) => s + (r.productionTotal || 0), 0))}</strong></span>` : ''}
+              <span class="badge b-gold">الخلايا المعدّلة: <strong id="bk-mod-cnt" class="num">0</strong></span>
+            </div>
+
+            <div class="table-scroll" style="max-height:54vh;">
+              <table class="ledger" id="bk-table">
+                <thead>
+                  <tr>
+                    <th>م</th>
+                    <th class="sticky-col">الفرع / المركز</th>
+                    ${visibleCats.map(c => `<th>${esc(c.name)}</th>`).join('')}
+                    ${visibleCats.length ? '<th style="background:#081F1A;">إجمالي الصف</th>' : ''}
+                    ${showProdCol ? '<th class="th-gold">الإنتاج الشهري</th>' : ''}
+                  </tr>
+                </thead>
+                <tbody>
+                  ${bulkRows.map((r, idx) => {
+                    const rowVisSum = visibleCats.reduce((s, c) => s + (r.vals[c.key] || 0), 0);
+                    return `
+                      <tr data-bk-row="${r.center.id}">
+                        <td class="num">${esc(r.center.code || idx + 1)}</td>
+                        <td class="sticky-col"><strong style="font-size:12.5px;">${esc(r.center.name)}</strong></td>
+                        ${visibleCats.map(c => {
+                          const v = r.vals[c.key] || 0;
+                          return `<td><input type="text" inputmode="decimal" class="bulk-cell" data-bk-cid="${r.center.id}" data-bk-key="${c.key}" data-orig="${v}" value="${v === 0 ? '' : v}" placeholder="0" /></td>`;
+                        }).join('')}
+                        ${visibleCats.length ? `<td class="num" data-bk-rtot="${r.center.id}" style="font-weight:800;background:var(--surface-2);">${fmt(rowVisSum)}</td>` : ''}
+                        ${showProdCol ? `<td><input type="text" inputmode="decimal" class="bulk-cell prod-cell" data-bk-cid="${r.center.id}" data-bk-key="__prod__" data-orig="${r.productionTotal || 0}" value="${r.productionTotal ? r.productionTotal : ''}" placeholder="0" /></td>` : ''}
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td>—</td>
+                    <td class="sticky-col">الإجمالي (${bulkRows.length})</td>
+                    ${visibleCats.map(c => `<td class="num" data-bk-ctot="${c.key}">${fmt(bulkRows.reduce((s, r) => s + (r.vals[c.key] || 0), 0))}</td>`).join('')}
+                    ${visibleCats.length ? `<td class="num" id="bk-foot-grand">${fmt(bulkRows.reduce((s, r) => s + visibleCats.reduce((a, c) => a + (r.vals[c.key] || 0), 0), 0))}</td>` : ''}
+                    ${showProdCol ? `<td class="num" data-bk-ctot="__prod__" style="color:#F3CE82;">${fmt(bulkRows.reduce((s, r) => s + (r.productionTotal || 0), 0))}</td>` : ''}
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+
+            <div class="bulk-action-bar">
+              <div class="flex-gap">
+                <button type="button" id="bk-save" class="btn btn-primary" style="padding:10px 18px;">💾 حفظ الإدخالات الجماعية</button>
+                <button type="button" id="bk-clear-grid" class="btn btn-danger btn-sm">🧹 تفريغ / تصفير الجدول المعروض</button>
+                <button type="button" id="bk-reset-grid" class="btn btn-sm">↺ استرجاع القيم الحالية</button>
+              </div>
+              <span class="text-muted" style="font-size:11.5px;">الحفظ يتم دفعة واحدة مع نسخة أمان تلقائية</span>
+            </div>
+          ` : ui.entryType === 'tx' ? `
             <form id="e-tx-form">
               <div class="grid-2">
                 <div class="field"><label>الفترة المالية</label><select id="et-p" class="select">${db.periods.map(p => `<option value="${p.id}" ${p.id === activePid ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></div>
@@ -1460,7 +1836,7 @@
       <div class="card">
         <div class="card-head"><h3 class="card-title">أحدث الحركات الموثّقة بالتاريخ والوقت</h3></div>
         <div class="card-body">
-          ${recent.map(t => {
+          ${recent.length ? recent.map(t => {
             const cn = db.centers.find(c => c.id === t.centerId)?.name || '—';
             const kn = db.categories.find(c => c.key === t.catKey)?.name || t.catKey;
             return `
@@ -1469,12 +1845,202 @@
                 <div style="text-align:left;"><strong class="num">${fmt(t.amount)}</strong><div class="text-muted num" style="font-size:10.5px;">${t.date} ${t.time}</div></div>
               </div>
             `;
-          }).join('')}
+          }).join('') : '<p class="text-muted" style="font-size:12.5px;">لا توجد حركات صرف مسجلة بعد.</p>'}
         </div>
       </div>
     `;
 
     root.querySelectorAll('[data-etype]').forEach(b => b.onclick = () => { ui.entryType = b.dataset.etype; renderApp(); });
+
+    // Wire Bulk Table Entry events
+    if (ui.entryType === 'bulk' && can('write')) {
+      const pidSel = document.getElementById('bk-pid');
+      if (pidSel) pidSel.onchange = e => {
+        ui.bulkPid = Number(e.target.value);
+        ui.periodId = ui.bulkPid;
+        ui.scope = 'monthly';
+        const p = db.periods.find(x => x.id === ui.bulkPid);
+        if (p) ui.year = p.year;
+        renderApp();
+      };
+      const addPBtn = document.getElementById('bk-add-p');
+      if (addPBtn) addPBtn.onclick = () => openAddPeriodSheet(p => { if (p) ui.bulkPid = p.id; });
+      const secSel = document.getElementById('bk-sec');
+      if (secSel) secSel.onchange = e => { ui.bulkSec = e.target.value; renderApp(); };
+      const colSel = document.getElementById('bk-cols');
+      if (colSel) colSel.onchange = e => { ui.bulkCols = e.target.value; renderApp(); };
+      const modeSel = document.getElementById('bk-mode');
+      if (modeSel) modeSel.onchange = e => { ui.bulkMode = e.target.value; };
+      const srch = document.getElementById('bk-search');
+      if (srch) srch.oninput = e => { ui.bulkSearch = e.target.value; renderApp(); };
+
+      const bkUndo = document.getElementById('bk-undo');
+      if (bkUndo) bkUndo.onclick = () => {
+        if (!ui.undoSnapshot) return;
+        db = JSON.parse(ui.undoSnapshot);
+        ui.undoSnapshot = null;
+        saveDb();
+        toast('تم التراجع واستعادة النسخة السابقة بنجاح ✓');
+        renderApp();
+      };
+
+      const recalcBulkTotals = () => {
+        const table = document.getElementById('bk-table');
+        if (!table) return;
+        const colSums = {};
+        let grandExp = 0;
+        let grandProd = 0;
+        let modCount = 0;
+
+        table.querySelectorAll('tbody tr[data-bk-row]').forEach(tr => {
+          const cid = tr.dataset.bkRow;
+          let rowExp = 0;
+          tr.querySelectorAll('input.bulk-cell').forEach(inp => {
+            const key = inp.dataset.bkKey;
+            const orig = Number(inp.dataset.orig || 0);
+            const parsed = parseCellExpr(inp.value);
+            if (!parsed.valid) {
+              inp.classList.add('cleared');
+              inp.classList.remove('modified');
+              return;
+            }
+            inp.classList.remove('cleared');
+            const isMod = Math.round(parsed.sum) !== Math.round(orig) || parsed.parts.length > 1;
+            inp.classList.toggle('modified', isMod);
+            if (isMod) modCount++;
+            colSums[key] = (colSums[key] || 0) + parsed.sum;
+            if (key === '__prod__') grandProd += parsed.sum;
+            else rowExp += parsed.sum;
+          });
+          grandExp += rowExp;
+          const rCell = tr.querySelector(`[data-bk-rtot="${cid}"]`);
+          if (rCell) rCell.textContent = fmt(rowExp);
+        });
+
+        table.querySelectorAll('[data-bk-ctot]').forEach(td => {
+          const k = td.dataset.bkCtot;
+          td.textContent = fmt(colSums[k] || 0);
+        });
+        const fg = document.getElementById('bk-foot-grand');
+        if (fg) fg.textContent = fmt(grandExp);
+        const bg = document.getElementById('bk-grand');
+        if (bg) bg.textContent = fmt(grandExp);
+        const pg = document.getElementById('bk-prod-grand');
+        if (pg) pg.textContent = fmt(grandProd);
+        const mc = document.getElementById('bk-mod-cnt');
+        if (mc) mc.textContent = String(modCount);
+      };
+
+      const table = document.getElementById('bk-table');
+      if (table) {
+        table.addEventListener('input', e => {
+          if (e.target && e.target.classList.contains('bulk-cell')) recalcBulkTotals();
+        });
+      }
+
+      const clearBtn = document.getElementById('bk-clear-grid');
+      if (clearBtn) clearBtn.onclick = () => {
+        if (!table) return;
+        table.querySelectorAll('input.bulk-cell').forEach(inp => { inp.value = ''; });
+        recalcBulkTotals();
+        toast('تم تفريغ جميع خانات الجدول المعروض — أدخل القيم الجديدة أو اضغط «حفظ» لاعتماد التصفير');
+      };
+
+      const resetBtn = document.getElementById('bk-reset-grid');
+      if (resetBtn) resetBtn.onclick = () => { renderApp(); toast('تمت استعادة القيم المحفوظة'); };
+
+      const saveBtn = document.getElementById('bk-save');
+      if (saveBtn && bulkPeriod) saveBtn.onclick = () => {
+        if (!table) return;
+        const inputs = [...table.querySelectorAll('input.bulk-cell')];
+        for (const inp of inputs) {
+          const parsed = parseCellExpr(inp.value);
+          if (!parsed.valid) {
+            inp.focus();
+            toast('توجد صيغة رقمية غير صحيحة في إحدى الخلايا — استخدم أرقاماً أو + و - فقط', 'error');
+            return;
+          }
+        }
+        const mode = document.getElementById('bk-mode')?.value || 'modified';
+        const dt = document.getElementById('bk-date')?.value || today();
+        const tm = nowTime();
+        const baseDesc = (document.getElementById('bk-desc')?.value || '').trim() || `إدخال جماعي مباشر — ${bulkPeriod.label}`;
+
+        ui.undoSnapshot = JSON.stringify(db);
+        let updatedCells = 0;
+        let writtenTx = 0;
+        let updatedProd = 0;
+
+        if (mode === 'replace') {
+          const visCids = new Set(bulkRows.map(r => r.center.id));
+          const visCatKeys = new Set(visibleCats.map(c => c.key));
+          db.transactions = db.transactions.filter(t => !(t.periodId === bulkPeriod.id && visCids.has(t.centerId) && visCatKeys.has(t.catKey)));
+          if (showProdCol) {
+            db.productions = db.productions.filter(p => !(p.periodId === bulkPeriod.id && visCids.has(p.centerId)));
+          }
+        }
+
+        for (const inp of inputs) {
+          const cid = Number(inp.dataset.bkCid);
+          const key = inp.dataset.bkKey;
+          const orig = Number(inp.dataset.orig || 0);
+          const parsed = parseCellExpr(inp.value);
+          const isMod = Math.round(parsed.sum) !== Math.round(orig) || parsed.parts.length > 1;
+          if (mode === 'modified' && !isMod) continue;
+
+          if (key === '__prod__') {
+            if (mode === 'replace' && parsed.sum === 0) continue;
+            upsertProduction(db, {
+              periodId: bulkPeriod.id,
+              centerId: cid,
+              amount: parsed.sum,
+              qty: 0,
+              unit: db.settings?.currency || 'ر.ي',
+              date: dt,
+              time: tm,
+              desc: `${baseDesc} (الإنتاج إلى تاريخ ${dt})`,
+              user: ui.user.name,
+              silent: true
+            });
+            updatedProd++;
+            updatedCells++;
+          } else {
+            if (mode === 'modified') {
+              db.transactions = db.transactions.filter(t => !(t.periodId === bulkPeriod.id && t.centerId === cid && t.catKey === key));
+            }
+            const catName = db.categories.find(c => c.key === key)?.name || key;
+            const parts = parsed.parts.length ? parsed.parts : (parsed.sum !== 0 ? [parsed.sum] : []);
+            parts.forEach((amt, idx) => {
+              db.transactions.unshift({
+                id: db.nextId++,
+                periodId: bulkPeriod.id,
+                centerId: cid,
+                catKey: key,
+                amount: amt,
+                date: dt,
+                time: tm,
+                ref: `BLK-${bulkPeriod.year}${String(bulkPeriod.month).padStart(2, '0')}`,
+                desc: parts.length > 1 ? `${baseDesc} — ${catName} (دفعة ${idx + 1}/${parts.length})` : `${baseDesc} — ${catName}`,
+                user: ui.user.name
+              });
+              writtenTx++;
+            });
+            if (isMod || parts.length > 0) updatedCells++;
+          }
+        }
+
+        if (updatedCells === 0 && mode === 'modified') {
+          ui.undoSnapshot = null;
+          toast('لا توجد خلايا معدّلة للحفظ');
+          return;
+        }
+        logAudit(`حفظ إدخال جماعي في جدول ${bulkPeriod.label}: ${updatedCells} خلية (${writtenTx} دفعة صرف، ${updatedProd} إنتاج)`);
+        saveDb();
+        toast(`تم حفظ الإدخالات الجماعية بنجاح (${updatedCells} خلية، ${writtenTx} دفعة صرف) ✓`);
+        renderApp();
+      };
+    }
+
     const f1 = document.getElementById('e-tx-form');
     if (f1) f1.onsubmit = e => {
       e.preventDefault();
@@ -1823,6 +2389,10 @@
   function renderMoreHub(root, matrix) {
     root.innerHTML = `
       <div class="hub-grid">
+        <button type="button" class="hub-tile" data-go="settings" style="border-color:var(--emerald-900);background:var(--emerald-soft);">
+          <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
+          <div><div class="hub-tile-title">إعدادات التطبيق وإدارة البيانات</div><div class="hub-tile-sub">إضافة شهر/سنة، مسح البيانات بأمان، هوية المؤسسة، والمظهر</div></div>
+        </button>
         <button type="button" class="hub-tile" data-go="sync" style="border-color:var(--gold);background:var(--gold-soft);">
           <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>
           <div><div class="hub-tile-title">تصدير وإرسال واستيراد قاعدة البيانات</div><div class="hub-tile-sub">حفظ وإرسال البيانات لأي جهاز أندرويد أو آيفون بدون إنترنت</div></div>
@@ -1861,7 +2431,7 @@
       <section class="card">
         <div class="card-head">
           <h2 class="card-title">حالة قاعدة البيانات المحلية (تعمل بدون إنترنت 100%)</h2>
-          <span class="badge b-success num">${dbKb} KB • v3.0</span>
+          <span class="badge b-success num">${dbKb} KB • v3.3</span>
         </div>
         <div class="card-body">
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;">
@@ -2232,6 +2802,7 @@
   // ==================== VIEW 8: STRUCTURE (CENTERS, PERIODS, CATEGORIES) ====================
   function renderStructure(root) {
     const ed = can('structure');
+    const maxY = db.periods.length ? Math.max(...db.periods.map(p => p.year)) : 2026;
     root.innerHTML = `
       <div class="grid-3">
         <div class="card">
@@ -2240,10 +2811,12 @@
             ${ed ? `
               <form id="f-np" style="margin-bottom:10px;">
                 <div class="flex-gap" style="margin-bottom:7px;">
-                  <input id="np-y" type="number" class="input" style="width:90px;padding:7px;" value="${ui.year + 1}" />
-                  <input id="np-m" type="number" min="1" max="12" class="input" style="width:70px;padding:7px;" value="1" />
-                  <button type="submit" class="btn btn-xs btn-primary">+ شهر</button>
-                  <button type="button" id="np-yr" class="btn btn-xs btn-gold">+ سنة كاملة</button>
+                  <input id="np-y" type="number" min="2000" max="2100" class="input num" style="width:92px;padding:7px;" value="${maxY + 1}" />
+                  <select id="np-m" class="select" style="flex:1;min-width:115px;padding:7px;">${arabicMonthOptionsHtml(1)}</select>
+                </div>
+                <div class="flex-gap">
+                  <button type="submit" class="btn btn-xs btn-primary" style="flex:1;">+ إضافة الشهر</button>
+                  <button type="button" id="np-yr" class="btn btn-xs btn-gold" style="flex:1;">+ سنة كاملة (12 شهراً)</button>
                 </div>
               </form>
             ` : ''}
@@ -2287,17 +2860,13 @@
     const fnp = document.getElementById('f-np');
     if (fnp) fnp.onsubmit = e => {
       e.preventDefault();
-      const y = Number(document.getElementById('np-y').value), m = Number(document.getElementById('np-m').value);
-      if (!db.periods.some(p => p.year === y && p.month === m)) {
-        db.periods.unshift({ id: db.nextId++, year: y, month: m, label: `${ARABIC_MONTHS[m]} ${y}`, disbursed: 0, dieselPrice: 475, notes: '' });
-        logAudit(`إضافة فترة ${ARABIC_MONTHS[m]} ${y}`); saveDb(); toast('تمت إضافة الشهر'); renderApp();
-      }
+      addPeriodMonth(document.getElementById('np-y').value, document.getElementById('np-m').value, false);
+      renderApp();
     };
     const nyr = document.getElementById('np-yr');
     if (nyr) nyr.onclick = () => {
-      const y = Number(document.getElementById('np-y').value);
-      for (let m = 12; m >= 1; m--) if (!db.periods.some(p => p.year === y && p.month === m)) db.periods.unshift({ id: db.nextId++, year: y, month: m, label: `${ARABIC_MONTHS[m]} ${y}`, disbursed: 0, dieselPrice: 475, notes: '' });
-      logAudit(`إضافة سنة كاملة ${y}`); saveDb(); toast(`تمت إضافة سنة ${y} كاملة`); renderApp();
+      addFullYear(document.getElementById('np-y').value, false);
+      renderApp();
     };
     const fnk = document.getElementById('f-nk');
     if (fnk) fnk.onsubmit = e => {
@@ -2313,7 +2882,28 @@
       db.centers.push({ id: db.nextId++, code: String(db.centers.length + 1), name, section: 'main', policy: 'central', desc: '' });
       logAudit(`إضافة مركز: ${name}`); saveDb(); toast('تمت إضافة المركز'); renderApp();
     };
-    root.querySelectorAll('[data-dp]').forEach(b => b.onclick = () => { db.periods = db.periods.filter(x => x.id !== Number(b.dataset.dp)); ui.periodId = db.periods[0]?.id; saveDb(); renderApp(); });
+    root.querySelectorAll('[data-dp]').forEach(b => b.onclick = () => {
+      const pid = Number(b.dataset.dp);
+      const target = db.periods.find(x => x.id === pid);
+      if (!target || db.periods.length <= 1) return;
+      openConfirmWipeSheet({
+        title: `حذف الفترة: ${target.label}`,
+        message: `سيتم حذف الفترة «${target.label}» وجميع مصروفاتها وإنتاجها المسجل. هل تريد المتابعة؟`,
+        confirmLabel: 'تأكيد حذف الفترة',
+        onConfirm: () => {
+          db.deletedPeriodKeys = db.deletedPeriodKeys || [];
+          const pk = `${target.year}-${target.month}`;
+          if (!db.deletedPeriodKeys.includes(pk)) db.deletedPeriodKeys.push(pk);
+          db.periods = db.periods.filter(x => x.id !== pid);
+          db.transactions = db.transactions.filter(t => t.periodId !== pid);
+          db.productions = db.productions.filter(p => p.periodId !== pid);
+          if (ui.periodId === pid) ui.periodId = db.periods[0]?.id;
+          if (ui.bulkPid === pid) ui.bulkPid = db.periods[0]?.id;
+          logAudit(`حذف فترة مالية: ${target.label}`);
+          toast(`تم حذف ${target.label}`);
+        }
+      });
+    });
     root.querySelectorAll('[data-dk]').forEach(b => b.onclick = () => { db.categories = db.categories.filter(x => x.key !== b.dataset.dk); saveDb(); renderApp(); });
     root.querySelectorAll('[data-dc]').forEach(b => b.onclick = () => { db.centers = db.centers.filter(x => x.id !== Number(b.dataset.dc)); saveDb(); renderApp(); });
   }
@@ -2375,6 +2965,378 @@
     });
   }
 
+  // ==================== VIEW 10: APP SETTINGS & SAFE DATA MANAGEMENT ====================
+  function renderSettings(root) {
+    const st = db.settings || { orgName: 'المؤسسة العامة للطرق والجسور', deptName: 'الإدارة العامة لصيانة الطرق', currency: 'ر.ي', dieselPrice: 475, defaultLedgerMode: 'auto', showSupp: true };
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const dbBytes = new TextEncoder().encode(JSON.stringify(db)).length;
+    const dbKb = Math.max(1, Math.round(dbBytes / 1024));
+    const sortedPeriods = [...db.periods].sort((a, b) => (b.year - a.year) || (b.month - a.month));
+    const latest = sortedPeriods[0];
+    let defY = latest ? latest.year : 2026;
+    let defM = latest ? latest.month + 1 : 1;
+    if (defM > 12) { defM = 1; defY++; }
+    const activeWipePid = ui.periodId || sortedPeriods[0]?.id;
+
+    root.innerHTML = `
+      ${ui.undoSnapshot ? `
+        <div class="card" style="border-color:var(--gold);background:var(--gold-soft);margin-bottom:12px;">
+          <div class="card-body flex-between" style="padding:11px 14px;">
+            <div>
+              <strong style="font-size:13px;">نسخة الأمان التلقائية جاهزة</strong>
+              <div class="text-muted" style="font-size:11.5px;">يمكنك التراجع عن آخر عملية مسح أو حفظ جماعي أو استيراد فوراً</div>
+            </div>
+            <button type="button" id="st-undo" class="btn btn-sm btn-danger">↺ تراجع واستعادة البيانات السابقة</button>
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="grid-2">
+        <!-- CARD 1: ADD MONTH / YEAR & MANAGE PERIODS -->
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">إضافة شهر أو سنة جديدة (${db.periods.length} فترة)</h2>
+            <span class="badge b-gold">الفترات المالية</span>
+          </div>
+          <div class="card-body">
+            ${(can('write') || can('structure')) ? `
+              <div class="grid-2" style="margin-bottom:8px;">
+                <div class="field" style="margin:0;">
+                  <label>السنة</label>
+                  <input id="st-py" type="number" min="2000" max="2100" class="input num" value="${defY}" />
+                </div>
+                <div class="field" style="margin:0;">
+                  <label>الشهر</label>
+                  <select id="st-pm" class="select">${arabicMonthOptionsHtml(defM)}</select>
+                </div>
+              </div>
+              <div class="flex-gap" style="margin-bottom:12px;">
+                <button type="button" id="st-add-month" class="btn btn-primary btn-sm" style="flex:1;">+ إضافة الشهر وفتحه</button>
+                <button type="button" id="st-add-year" class="btn btn-gold btn-sm" style="flex:1;">+ إضافة سنة كاملة (12 شهراً)</button>
+              </div>
+            ` : '<div class="insight-card warning">صلاحيتك للعرض فقط.</div>'}
+
+            <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ink-2);">الفترات المسجلة حالياً</div>
+            <div style="max-height:230px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;padding:0 10px;">
+              ${sortedPeriods.map(p => {
+                const txCnt = db.transactions.filter(t => t.periodId === p.id).length;
+                const prCnt = db.productions.filter(x => x.periodId === p.id).length;
+                return `
+                  <div class="flex-between" style="padding:8px 0;border-bottom:1px solid var(--border);font-size:12.5px;">
+                    <div>
+                      <strong>${esc(p.label)}</strong>
+                      <div class="text-muted num" style="font-size:10.5px;">${txCnt} حركة صرف • ${prCnt} مركز إنتاج</div>
+                    </div>
+                    <div class="flex-gap">
+                      <button type="button" class="btn btn-xs" data-st-open="${p.id}">فتح</button>
+                      <button type="button" class="btn btn-xs btn-gold" data-st-bulk="${p.id}">إدخال جماعي</button>
+                      ${can('delete') && db.periods.length > 1 ? `<button type="button" class="btn btn-xs btn-danger" data-st-delp="${p.id}">حذف</button>` : ''}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        </section>
+
+        <!-- CARD 2: SAFE DATA CLEARING & FACTORY RESET -->
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">مسح البيانات وإعادة الضبط</h2>
+            <span class="badge b-danger">محمي بنسخة تراجع</span>
+          </div>
+          <div class="card-body">
+            ${!can('delete') ? '<div class="insight-card warning">عمليات مسح البيانات تتطلب صلاحية مدير النظام أو المحاسب الرئيسي.</div>' : `
+              <div class="field">
+                <label>اختر الشهر المراد مسح بياناته</label>
+                <select id="st-wipe-pid" class="select">
+                  ${sortedPeriods.map(p => `<option value="${p.id}" ${p.id === activeWipePid ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
+                </select>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+                <button type="button" id="st-wipe-m-exp" class="btn btn-sm" style="border-color:var(--danger);color:var(--danger);justify-content:flex-start;">
+                  🗑 مسح مصروفات الشهر المحدد فقط (مع إبقاء الإنتاج)
+                </button>
+                <button type="button" id="st-wipe-m-prod" class="btn btn-sm" style="border-color:var(--danger);color:var(--danger);justify-content:flex-start;">
+                  🗑 مسح إنتاج الشهر المحدد فقط (مع إبقاء المصروفات)
+                </button>
+                <button type="button" id="st-wipe-m-both" class="btn btn-sm" style="border-color:var(--danger);color:var(--danger);justify-content:flex-start;">
+                  🗑 تفريغ الشهر المحدد بالكامل (مصروفات + إنتاج)
+                </button>
+              </div>
+
+              <div class="settings-danger-box">
+                <div style="font-weight:800;font-size:12.5px;color:var(--danger);margin-bottom:8px;">خيارات المسح الشامل وإعادة الضبط</div>
+                <div style="display:flex;flex-direction:column;gap:8px;">
+                  <button type="button" id="st-wipe-all" class="btn btn-danger btn-sm" style="width:100%;">
+                    🧹 مسح جميع المصروفات والإنتاج لكل الأشهر (البدء من الصفر)
+                  </button>
+                  <button type="button" id="st-factory-reset" class="btn btn-sm btn-gold" style="width:100%;">
+                    ↺ إعادة ضبط المصنع (استعادة بيانات 2026 الرسمية المعتمدة)
+                  </button>
+                </div>
+              </div>
+            `}
+          </div>
+        </section>
+      </div>
+
+      <div class="grid-2" style="margin-top:12px;">
+        <!-- CARD 3: ORGANIZATION & SYSTEM PREFERENCES -->
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">إعدادات المؤسسة والتطبيق</h2>
+            <span class="badge b-info">هوية وتفضيلات</span>
+          </div>
+          <div class="card-body">
+            <form id="st-org-form">
+              <div class="field"><label>اسم المؤسسة / الجهة</label><input id="st-org" class="input" value="${esc(st.orgName)}" ${can('write') ? '' : 'readonly'} /></div>
+              <div class="field"><label>الإدارة المختصة</label><input id="st-dept" class="input" value="${esc(st.deptName)}" ${can('write') ? '' : 'readonly'} /></div>
+              <div class="grid-2">
+                <div class="field"><label>العملة الافتراضية</label><input id="st-curr" class="input" value="${esc(st.currency || 'ر.ي')}" ${can('write') ? '' : 'readonly'} /></div>
+                <div class="field"><label>سعر لتر الديزل الافتراضي</label><input id="st-diesel" type="number" class="input num" value="${Number(st.dieselPrice || 475)}" ${can('write') ? '' : 'readonly'} /></div>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label>طريقة عرض الكشف الافتراضية</label>
+                  <select id="st-lmode" class="select">
+                    <option value="auto" ${st.defaultLedgerMode === 'auto' ? 'selected' : ''}>تلقائي (بطاقات للهاتف / جدول للشاشة)</option>
+                    <option value="cards" ${st.defaultLedgerMode === 'cards' ? 'selected' : ''}>بطاقات المراكز دائماً</option>
+                    <option value="table" ${st.defaultLedgerMode === 'table' ? 'selected' : ''}>الجدول التفصيلي الكامل دائماً</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>الأعمدة المساندة (كمية الديزل...)</label>
+                  <select id="st-supp" class="select">
+                    <option value="1" ${ui.showSupp ? 'selected' : ''}>إظهار الأعمدة المساندة</option>
+                    <option value="0" ${!ui.showSupp ? 'selected' : ''}>إخفاء الأعمدة المساندة</option>
+                  </select>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-primary" style="width:100%;">💾 حفظ إعدادات التطبيق</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- CARD 4: APPEARANCE, BACKUP & VERSION -->
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">المظهر والنسخ الاحتياطي ومعلومات التطبيق</h2>
+            <span class="badge b-success num">v3.3.0</span>
+          </div>
+          <div class="card-body">
+            <div class="flex-between" style="padding:10px 12px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border);margin-bottom:10px;">
+              <div>
+                <strong style="font-size:13px;">مظهر الواجهة</strong>
+                <div class="text-muted" style="font-size:11.5px;">الحالي: ${isDark ? 'الوضع الداكن (الليلي)' : 'الوضع الفاتح التنفيذي'}</div>
+              </div>
+              <button type="button" id="st-toggle-theme" class="btn btn-sm btn-primary">${isDark ? '☀ تفعيل الفاتح' : '🌙 تفعيل الداكن'}</button>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:12px;">
+              <div class="insight-card"><div class="text-muted" style="font-size:11px;">حجم البيانات</div><strong class="num" style="font-size:16px;">${dbKb} KB</strong></div>
+              <div class="insight-card"><div class="text-muted" style="font-size:11px;">إجمالي السجلات</div><strong class="num" style="font-size:16px;">${fmt(db.transactions.length + db.productions.length)}</strong></div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <button type="button" class="btn btn-gold" data-st-go="sync" style="width:100%;">⇄ تصدير واستيراد ونقل قاعدة البيانات</button>
+              <button type="button" class="btn" data-st-go="structure" style="width:100%;">إدارة المراكز وبنود الصرف</button>
+              <button type="button" class="btn" data-st-go="users" style="width:100%;">المستخدمون والصلاحيات وسجل التدقيق</button>
+            </div>
+            <div class="text-muted" style="font-size:11px;margin-top:12px;text-align:center;">
+              حسابات مراكز الصيانة — الإصدار <strong>v3.3.0</strong> • يعمل محلياً 100% بدون إنترنت
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+
+    const stUndo = document.getElementById('st-undo');
+    if (stUndo) stUndo.onclick = () => {
+      if (!ui.undoSnapshot) return;
+      db = JSON.parse(ui.undoSnapshot);
+      ui.undoSnapshot = null;
+      saveDb();
+      toast('تم التراجع واستعادة البيانات السابقة بنجاح ✓');
+      renderApp();
+    };
+
+    const btnAddM = document.getElementById('st-add-month');
+    if (btnAddM) btnAddM.onclick = () => {
+      const p = addPeriodMonth(document.getElementById('st-py').value, document.getElementById('st-pm').value, true);
+      if (p) renderApp();
+    };
+    const btnAddY = document.getElementById('st-add-year');
+    if (btnAddY) btnAddY.onclick = () => {
+      addFullYear(document.getElementById('st-py').value, true);
+      renderApp();
+    };
+
+    root.querySelectorAll('[data-st-open]').forEach(b => b.onclick = () => {
+      ui.scope = 'monthly';
+      ui.periodId = Number(b.dataset.stOpen);
+      const p = db.periods.find(x => x.id === ui.periodId);
+      if (p) ui.year = p.year;
+      switchTab('ledger');
+    });
+    root.querySelectorAll('[data-st-bulk]').forEach(b => b.onclick = () => {
+      ui.bulkPid = Number(b.dataset.stBulk);
+      ui.periodId = ui.bulkPid;
+      ui.scope = 'monthly';
+      ui.entryType = 'bulk';
+      switchTab('entry');
+    });
+    root.querySelectorAll('[data-st-delp]').forEach(b => b.onclick = () => {
+      const pid = Number(b.dataset.stDelp);
+      const target = db.periods.find(x => x.id === pid);
+      if (!target || db.periods.length <= 1) return;
+      openConfirmWipeSheet({
+        title: `حذف الفترة: ${target.label}`,
+        message: `سيتم حذف الفترة «${target.label}» وجميع مصروفاتها وإنتاجها المسجل. هل تريد المتابعة؟`,
+        confirmLabel: 'تأكيد حذف الفترة',
+        onConfirm: () => {
+          db.deletedPeriodKeys = db.deletedPeriodKeys || [];
+          const pk = `${target.year}-${target.month}`;
+          if (!db.deletedPeriodKeys.includes(pk)) db.deletedPeriodKeys.push(pk);
+          db.periods = db.periods.filter(x => x.id !== pid);
+          db.transactions = db.transactions.filter(t => t.periodId !== pid);
+          db.productions = db.productions.filter(p => p.periodId !== pid);
+          if (ui.periodId === pid) ui.periodId = db.periods[0]?.id;
+          if (ui.bulkPid === pid) ui.bulkPid = db.periods[0]?.id;
+          logAudit(`حذف فترة مالية: ${target.label}`);
+          toast(`تم حذف ${target.label}`);
+        }
+      });
+    });
+
+    const getWipePeriod = () => db.periods.find(p => p.id === Number(document.getElementById('st-wipe-pid')?.value));
+
+    const wExp = document.getElementById('st-wipe-m-exp');
+    if (wExp) wExp.onclick = () => {
+      const p = getWipePeriod(); if (!p) return;
+      const cnt = db.transactions.filter(t => t.periodId === p.id).length;
+      openConfirmWipeSheet({
+        title: `مسح مصروفات ${p.label}`,
+        message: `سيتم مسح جميع حركات الصرف لشهر «${p.label}» (${cnt} حركة) وتصفير المصروف الفعلي لهذا الشهر، مع الاحتفاظ بالإنتاج الشهري وباقي الأشهر.`,
+        confirmLabel: 'تأكيد مسح مصروفات الشهر',
+        onConfirm: () => {
+          db.transactions = db.transactions.filter(t => t.periodId !== p.id);
+          p.disbursed = 0;
+          logAudit(`مسح جميع مصروفات شهر ${p.label} (${cnt} حركة)`);
+          toast(`تم مسح مصروفات ${p.label} بنجاح`);
+        }
+      });
+    };
+
+    const wProd = document.getElementById('st-wipe-m-prod');
+    if (wProd) wProd.onclick = () => {
+      const p = getWipePeriod(); if (!p) return;
+      const cnt = db.productions.filter(x => x.periodId === p.id).length;
+      openConfirmWipeSheet({
+        title: `مسح إنتاج ${p.label}`,
+        message: `سيتم مسح جميع سجلات الإنتاج الشهري لشهر «${p.label}» (${cnt} سجل)، مع الاحتفاظ بالمصروفات وباقي الأشهر.`,
+        confirmLabel: 'تأكيد مسح إنتاج الشهر',
+        onConfirm: () => {
+          db.productions = db.productions.filter(x => x.periodId !== p.id);
+          logAudit(`مسح سجلات إنتاج شهر ${p.label} (${cnt} سجل)`);
+          toast(`تم مسح إنتاج ${p.label} بنجاح`);
+        }
+      });
+    };
+
+    const wBoth = document.getElementById('st-wipe-m-both');
+    if (wBoth) wBoth.onclick = () => {
+      const p = getWipePeriod(); if (!p) return;
+      openConfirmWipeSheet({
+        title: `تفريغ ${p.label} بالكامل`,
+        message: `سيتم تفريغ جميع المصروفات والإنتاج لشهر «${p.label}» مع الإبقاء على الشهر جاهزاً للإدخال الجديد.`,
+        confirmLabel: 'تأكيد تفريغ الشهر',
+        onConfirm: () => {
+          db.transactions = db.transactions.filter(t => t.periodId !== p.id);
+          db.productions = db.productions.filter(x => x.periodId !== p.id);
+          p.disbursed = 0;
+          logAudit(`تفريغ جميع بيانات شهر ${p.label} (صرف + إنتاج)`);
+          toast(`تم تفريغ ${p.label} بالكامل`);
+        }
+      });
+    };
+
+    const wAll = document.getElementById('st-wipe-all');
+    if (wAll) wAll.onclick = () => {
+      openConfirmWipeSheet({
+        title: 'مسح جميع المصروفات والإنتاج (البدء من الصفر)',
+        message: `سيتم مسح جميع حركات الصرف (${fmt(db.transactions.length)}) وسجلات الإنتاج (${db.productions.length}) في كل الأشهر، مع الاحتفاظ بهيكل المراكز والفترات وبنود الصرف والمستخدمين.`,
+        confirmLabel: 'تأكيد المسح الشامل والبدء من الصفر',
+        onConfirm: () => {
+          db.transactions = [];
+          db.productions = [];
+          db.periods.forEach(p => { p.disbursed = 0; });
+          db.userWiped = true;
+          logAudit('مسح شامل لجميع المصروفات والإنتاج (البدء من الصفر)');
+          toast('تم مسح جميع المصروفات والإنتاج بنجاح — يمكنك التراجع في أي وقت');
+        }
+      });
+    };
+
+    const fReset = document.getElementById('st-factory-reset');
+    if (fReset) fReset.onclick = () => {
+      openConfirmWipeSheet({
+        title: 'إعادة ضبط المصنع (بيانات 2026 الرسمية)',
+        message: 'سيتم استعادة قاعدة البيانات الرسمية المعتمدة لعام 2026 (صرفيات الربع الرابع + إنتاج يونيو–ديسمبر) وإلغاء التعديلات المحلية.',
+        confirmLabel: 'تأكيد استعادة البيانات الرسمية',
+        onConfirm: () => {
+          if (!SEED_PERIODS || !SEED_PERIODS.length) {
+            try { localStorage.removeItem(STORE_KEY); } catch {}
+            db = null;
+            ui.user = null;
+            document.getElementById('app-shell').classList.add('hidden');
+            document.getElementById('auth-screen').classList.remove('hidden');
+            toast('سجّل الدخول الآن لاستعادة بيانات 2026 الرسمية المشفّرة');
+            return;
+          }
+          const curUser = ui.user;
+          db = createInitialDb();
+          ui.periodId = db.periods[0]?.id || 1;
+          ui.bulkPid = ui.periodId;
+          ui.year = db.periods[0]?.year || 2026;
+          ui.scope = 'monthly';
+          ui.user = db.users.find(u => u.username === curUser?.username) || db.users[0];
+          logAudit('إعادة ضبط المصنع واستعادة بيانات 2026 الرسمية المعتمدة');
+          toast('تمت استعادة البيانات الرسمية لعام 2026 بنجاح ✓');
+        }
+      });
+    };
+
+    const orgForm = document.getElementById('st-org-form');
+    if (orgForm) orgForm.onsubmit = e => {
+      e.preventDefault();
+      db.settings = {
+        orgName: document.getElementById('st-org').value.trim() || 'المؤسسة العامة للطرق والجسور',
+        deptName: document.getElementById('st-dept').value.trim() || 'الإدارة العامة لصيانة الطرق',
+        currency: document.getElementById('st-curr').value.trim() || 'ر.ي',
+        dieselPrice: Number(document.getElementById('st-diesel').value || 475),
+        defaultLedgerMode: document.getElementById('st-lmode').value,
+        showSupp: document.getElementById('st-supp').value === '1'
+      };
+      ui.showSupp = db.settings.showSupp;
+      if (db.settings.defaultLedgerMode !== 'auto') ui.ledgerMode = db.settings.defaultLedgerMode;
+      logAudit(`تحديث إعدادات التطبيق (${db.settings.orgName})`);
+      saveDb();
+      toast('تم حفظ إعدادات التطبيق بنجاح ✓');
+      renderApp();
+    };
+
+    const togTheme = document.getElementById('st-toggle-theme');
+    if (togTheme) togTheme.onclick = () => {
+      const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+      document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
+      safeStorageSet(THEME_KEY, dark ? 'light' : 'dark');
+      renderApp();
+    };
+
+    root.querySelectorAll('[data-st-go]').forEach(b => b.onclick = () => switchTab(b.dataset.stGo));
+  }
+
   // ==================== BOOT & EVENTS ====================
   function safeStorageGet(key) {
     try { return window.localStorage ? window.localStorage.getItem(key) : null; } catch { return null; }
@@ -2393,7 +3355,7 @@
     if (err) err.classList.add('hidden');
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'جارٍ فك التشفير والتحقق...'; }
     try {
-      const needsUpgrade = !db || !db.appliedProdBatches || !db.appliedProdBatches.includes('prod_2026_12_2026-12-24_r2') || !db.appliedProdBatches.includes('prod_2026_06_2026-06-30_r2') || !db.appliedPeriodRevs || !db.appliedPeriodRevs.includes('period_2026_12_r3');
+      const needsUpgrade = !db || (!db.userWiped && ( !db.appliedProdBatches || !db.appliedProdBatches.includes('prod_2026_12_2026-12-24_r2') || !db.appliedProdBatches.includes('prod_2026_06_2026-06-30_r2') || !db.appliedPeriodRevs || !db.appliedPeriodRevs.includes('period_2026_12_r3')));
       if (!db || !db.periods || db.periods.length < 7 || needsUpgrade) {
         if (!window.crypto || !window.crypto.subtle) throw new Error('يرجى فتح الرابط عبر HTTPS في متصفح Safari');
         const unlocked = await window.RMVaultUnlock(uname, pass);
@@ -2470,6 +3432,8 @@
       renderApp();
     };
 
+    const btnSet = document.getElementById('btn-settings');
+    if (btnSet) btnSet.onclick = () => switchTab('settings');
     document.getElementById('btn-period-picker').onclick = openPeriodPickerSheet;
     document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
     window.addEventListener('resize', () => { clearTimeout(window.__rmR); window.__rmR = setTimeout(() => { if (ui.user) renderApp(); }, 180); });
