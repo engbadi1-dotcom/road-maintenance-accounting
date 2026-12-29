@@ -181,7 +181,7 @@
         { id: 2, username: 'accountant', name: 'المحاسب الرئيسي', role: 'accountant', passHash: simpleHash('Acc@2026'), active: true, phone: '' },
         { id: 3, username: 'director', name: 'متخذ القرار (الإدارة العليا)', role: 'viewer', passHash: simpleHash('Dir@2026'), active: true, phone: '' },
       ],
-      audit: [{ time: nowStamp(), user: 'النظام', action: 'تهيئة النظام وتفريغ مصروفات الربع الرابع 2026 (ديسمبر المحدّث: 450,206,901 ر.ي) والإنتاج (يونيو–ديسمبر) بدقة 100%' }]
+      audit: [{ time: nowStamp(), user: 'النظام', action: 'تهيئة النظام وتفريغ مصروفات الربع الرابع 2026 (ديسمبر المحدّث: 476,674,478 ر.ي) والإنتاج (يونيو–ديسمبر) بدقة 100%' }]
     };
     for (const sp of SEED_PERIODS) injectSeedPeriod(fresh, sp);
     if (window.RM_SEED && window.RM_SEED.SEED_PRODUCTIONS) {
@@ -2393,7 +2393,7 @@
     if (err) err.classList.add('hidden');
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'جارٍ فك التشفير والتحقق...'; }
     try {
-      const needsUpgrade = !db || !db.appliedProdBatches || !db.appliedProdBatches.includes('prod_2026_12_2026-12-24_r2') || !db.appliedProdBatches.includes('prod_2026_06_2026-06-30_r2') || !db.appliedPeriodRevs || !db.appliedPeriodRevs.includes('period_2026_12_r2');
+      const needsUpgrade = !db || !db.appliedProdBatches || !db.appliedProdBatches.includes('prod_2026_12_2026-12-24_r2') || !db.appliedProdBatches.includes('prod_2026_06_2026-06-30_r2') || !db.appliedPeriodRevs || !db.appliedPeriodRevs.includes('period_2026_12_r3');
       if (!db || !db.periods || db.periods.length < 7 || needsUpgrade) {
         if (!window.crypto || !window.crypto.subtle) throw new Error('يرجى فتح الرابط عبر HTTPS في متصفح Safari');
         const unlocked = await window.RMVaultUnlock(uname, pass);
