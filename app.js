@@ -188,11 +188,11 @@
         showSupp: true
       },
       users: [
-        { id: 1, username: 'admin', name: 'مدير النظام العام', role: 'admin', passHash: simpleHash('Admin@2026'), active: true, phone: '' },
-        { id: 2, username: 'accountant', name: 'المحاسب الرئيسي', role: 'accountant', passHash: simpleHash('Acc@2026'), active: true, phone: '' },
-        { id: 3, username: 'director', name: 'متخذ القرار (الإدارة العليا)', role: 'viewer', passHash: simpleHash('Dir@2026'), active: true, phone: '' },
+        { id: 1, username: 'admin', name: 'مدير النظام العام', role: 'admin', passHash: "h_ffe34406", active: true, phone: '' },
+        { id: 2, username: 'accountant', name: 'المحاسب الرئيسي', role: 'accountant', passHash: "h_199568c4", active: true, phone: '' },
+        { id: 3, username: 'director', name: 'متخذ القرار (الإدارة العليا)', role: 'viewer', passHash: "h_9a3c886", active: true, phone: '' },
       ],
-      audit: [{ time: nowStamp(), user: 'النظام', action: 'تهيئة النظام وتفريغ مصروفات الربع الرابع 2026 (ديسمبر المحدّث: 476,674,478 ر.ي) والإنتاج (يونيو–ديسمبر) بدقة 100%' }]
+      audit: [{ time: nowStamp(), user: 'النظام', action: 'تهيئة النظام وتفريغ مصروفات الربع الرابع 2026 (ديسمبر المحدّث: المعتمد ر.ي) والإنتاج (يونيو–ديسمبر) بدقة 100%' }]
     };
     for (const sp of SEED_PERIODS) injectSeedPeriod(fresh, sp);
     if (window.RM_SEED && window.RM_SEED.SEED_PRODUCTIONS) {
@@ -3438,9 +3438,7 @@
     document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
     window.addEventListener('resize', () => { clearTimeout(window.__rmR); window.__rmR = setTimeout(() => { if (ui.user) renderApp(); }, 180); });
 
-    if (window.__RM_AUTO_OPEN_DASHBOARD__ && !ui.user) {
-      performLogin('admin', 'Admin@2026');
-    }
+    
   }
 
   if (document.readyState === 'loading') {
