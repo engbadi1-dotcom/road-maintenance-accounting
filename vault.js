@@ -2,6 +2,15 @@ window.RM_VAULT = {"v":2,"iterations":120000,"iv":"xDVQ8zvJqL7CXaqR","ct":"ubP5I
 window.RMVaultUnlock = async function(username, password) {
   const entry = window.RM_VAULT.keys[username];
   if (!entry) return null;
+  if (window.AndroidBridge && typeof window.AndroidBridge.unlockVault === "function") {
+    const plain = window.AndroidBridge.unlockVault(
+      String(password), entry.salt, window.RM_VAULT.iterations,
+      entry.iv, entry.ct, window.RM_VAULT.iv, window.RM_VAULT.ct
+    );
+    if (plain && plain.startsWith("ERR:")) throw new Error("خطأ فك التشفير: " + plain.slice(4));
+    if (plain && plain.length > 10) return JSON.parse(plain);
+    return null;
+  }
   const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const enc = new TextEncoder();
   const baseKey = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);

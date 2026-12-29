@@ -1163,9 +1163,13 @@
     const el = document.getElementById('month-strip');
     if (!el) return;
     const periods = [...db.periods].sort((a, b) => (b.year - a.year) || (b.month - a.month));
-    const pills = periods.map(p => {
+    const pills = [];
+    if (can('write') || can('structure')) {
+      pills.push(`<button type="button" class="ms-pill ms-add" data-ms-add="1">+ شهر / سنة</button>`);
+    }
+    periods.forEach(p => {
       const isActive = ui.scope === 'monthly' && ui.periodId === p.id;
-      return `<button type="button" class="ms-pill ${isActive ? 'active' : ''}" data-ms-pid="${p.id}">${esc(p.label)}</button>`;
+      pills.push(`<button type="button" class="ms-pill ${isActive ? 'active' : ''}" data-ms-pid="${p.id}">${esc(p.label)}</button>`);
     });
     const yr = ui.year || periods[0]?.year || 2026;
     const yrPeriods = periods.filter(p => p.year === yr);
@@ -1180,9 +1184,6 @@
     if (q3Cnt) pills.push(`<button type="button" class="ms-pill ms-q ${isQ3 ? 'active' : ''}" data-ms-q="3">الربع الثالث ${yr} (${q3Cnt} أشهر)</button>`);
     if (h2Cnt >= 4) pills.push(`<button type="button" class="ms-pill ms-q ${isH2 ? 'active' : ''}" data-ms-h="2">النصف الثاني ${yr} (${h2Cnt} أشهر)</button>`);
     if (yrPeriods.length) pills.push(`<button type="button" class="ms-pill ms-q ${isAnn ? 'active' : ''}" data-ms-yr="${yr}">إجمالي سنة ${yr} (${yrPeriods.length} أشهر)</button>`);
-    if (can('write') || can('structure')) {
-      pills.push(`<button type="button" class="ms-pill ms-add" data-ms-add="1">+ شهر / سنة</button>`);
-    }
     el.innerHTML = pills.join('');
 
     el.querySelectorAll('[data-ms-pid]').forEach(b => b.onclick = () => {
@@ -1289,8 +1290,16 @@
       <!-- QUICK ACTIONS -->
       <section class="quick-actions no-print">
         <button type="button" class="qa-btn" data-qa="entry">
-          <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></span>
-          <span class="qa-label">إضافة صرف / إنتاج</span>
+          <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 3v18"/></svg></span>
+          <span class="qa-label">إدخال جماعي بالجدول</span>
+        </button>
+        <button type="button" class="qa-btn" data-qa-add-period="1">
+          <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M12 14v4M10 16h4"/></svg></span>
+          <span class="qa-label">+ إضافة شهر / سنة</span>
+        </button>
+        <button type="button" class="qa-btn" data-qa="settings">
+          <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
+          <span class="qa-label">إعدادات ومسح البيانات</span>
         </button>
         <button type="button" class="qa-btn" data-qa="importer">
           <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></span>
@@ -1391,7 +1400,11 @@
       </div>
     `;
 
-    root.querySelectorAll('[data-qa]').forEach(b => b.onclick = () => switchTab(b.dataset.qa));
+    root.querySelectorAll('[data-qa]').forEach(b => b.onclick = () => {
+      if (b.dataset.qa === 'entry') ui.entryType = 'bulk';
+      switchTab(b.dataset.qa);
+    });
+    root.querySelectorAll('[data-qa-add-period]').forEach(b => b.onclick = () => openAddPeriodSheet());
     root.querySelectorAll('[data-jump-pid]').forEach(b => b.onclick = () => {
       ui.scope = 'monthly';
       ui.periodId = Number(b.dataset.jumpPid);
@@ -3122,7 +3135,7 @@
         <section class="card">
           <div class="card-head">
             <h2 class="card-title">المظهر والنسخ الاحتياطي ومعلومات التطبيق</h2>
-            <span class="badge b-success num">v3.3.0</span>
+            <span class="badge b-success num">v3.3.1</span>
           </div>
           <div class="card-body">
             <div class="flex-between" style="padding:10px 12px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border);margin-bottom:10px;">
@@ -3144,7 +3157,7 @@
               <button type="button" class="btn" data-st-go="users" style="width:100%;">المستخدمون والصلاحيات وسجل التدقيق</button>
             </div>
             <div class="text-muted" style="font-size:11px;margin-top:12px;text-align:center;">
-              حسابات مراكز الصيانة — الإصدار <strong>v3.3.0</strong> • يعمل محلياً 100% بدون إنترنت
+              حسابات مراكز الصيانة — الإصدار <strong>v3.3.1</strong> • يعمل محلياً 100% بدون إنترنت
             </div>
           </div>
         </section>
@@ -3345,104 +3358,134 @@
     try { if (window.localStorage) window.localStorage.setItem(key, val); } catch {}
   }
 
+  function ensureDbSchema(targetDb) {
+    if (!targetDb) return;
+    if (!Array.isArray(targetDb.productions)) targetDb.productions = [];
+    if (!Array.isArray(targetDb.appliedPeriodRevs)) targetDb.appliedPeriodRevs = [];
+    if (!Array.isArray(targetDb.deletedPeriodKeys)) targetDb.deletedPeriodKeys = [];
+    if (!targetDb.settings || typeof targetDb.settings !== "object") {
+      targetDb.settings = {
+        orgName: "المؤسسة العامة للطرق والجسور",
+        deptName: "الإدارة العامة لصيانة الطرق",
+        currency: "ر.ي",
+        dieselPrice: 475,
+        defaultLedgerMode: "auto",
+        showSupp: true
+      };
+    }
+  }
+
   async function performLogin(rawUname, rawPass) {
-    const uname = String(rawUname || '').trim().toLowerCase();
-    const pass = String(rawPass || '').trim()
+    const uname = String(rawUname || "").trim().toLowerCase();
+    const pass = String(rawPass || "").trim()
       .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
       .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0));
-    const err = document.getElementById('l-err');
-    const submitBtn = document.querySelector('#login-form button[type="submit"]');
-    if (err) err.classList.add('hidden');
-    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'جارٍ فك التشفير والتحقق...'; }
+    const err = document.getElementById("l-err");
+    const submitBtn = document.querySelector("#login-form button[type=\"submit\"]");
+    if (err) err.classList.add("hidden");
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "جارٍ فك التشفير والتحقق..."; }
     try {
-      const needsUpgrade = !db || (!db.userWiped && ( !db.appliedProdBatches || !db.appliedProdBatches.includes('prod_2026_12_2026-12-24_r2') || !db.appliedProdBatches.includes('prod_2026_06_2026-06-30_r2') || !db.appliedPeriodRevs || !db.appliedPeriodRevs.includes('period_2026_12_r3')));
+      const needsUpgrade = !db || (!db.userWiped && (
+        !db.appliedProdBatches ||
+        !db.appliedProdBatches.includes("prod_2026_12_2026-12-24_r2") ||
+        !db.appliedProdBatches.includes("prod_2026_06_2026-06-30_r2") ||
+        !db.appliedPeriodRevs ||
+        !db.appliedPeriodRevs.includes("period_2026_12_r3")
+      ));
       if (!db || !db.periods || db.periods.length < 7 || needsUpgrade) {
-        if (!window.crypto || !window.crypto.subtle) throw new Error('يرجى فتح الرابط عبر HTTPS في متصفح Safari');
+        const hasNative = !!(window.AndroidBridge && typeof window.AndroidBridge.unlockVault === "function");
+        if (!hasNative && (!window.crypto || !window.crypto.subtle)) {
+          throw new Error("يرجى فتح التطبيق عبر اتصال آمن (HTTPS)");
+        }
         const unlocked = await window.RMVaultUnlock(uname, pass);
-        if (!unlocked) throw new Error('اسم المستخدم أو كلمة المرور غير صحيحة');
+        if (!unlocked) throw new Error("اسم المستخدم أو كلمة المرور غير صحيحة");
         window.RM_SEED = unlocked;
         DEFAULT_CATEGORIES = unlocked.DEFAULT_CATEGORIES;
         SEED_PERIODS = unlocked.SEED_PERIODS;
         if (!db) { db = createInitialDb(); } else { migrateDb(db); }
+        ensureDbSchema(db);
         saveDb();
         ui.periodId = db.periods[0]?.id || 1;
         ui.year = db.periods[0]?.year || 2026;
         ui.centerViewId = db.centers[0]?.id || 1;
+      } else {
+        ensureDbSchema(db);
       }
       const found = db.users.find(u => u.username === uname && u.active && u.passHash === simpleHash(pass));
-      if (!found) throw new Error('اسم المستخدم أو كلمة المرور غير صحيحة');
+      if (!found) throw new Error("اسم المستخدم أو كلمة المرور غير صحيحة");
       ui.user = found;
-      logAudit('تسجيل دخول آمن: ' + found.name);
+      logAudit("تسجيل دخول آمن: " + found.name);
       saveDb();
-      document.getElementById('auth-screen').classList.add('hidden');
-      document.getElementById('app-shell').classList.remove('hidden');
-      switchTab('home');
+      document.getElementById("auth-screen").classList.add("hidden");
+      document.getElementById("app-shell").classList.remove("hidden");
+      switchTab("home");
       return true;
     } catch (e) {
-      if (err) { err.textContent = e.message || 'اسم المستخدم أو كلمة المرور غير صحيحة'; err.classList.remove('hidden'); }
+      if (err) { err.textContent = e.message || "اسم المستخدم أو كلمة المرور غير صحيحة"; err.classList.remove("hidden"); }
       return false;
     } finally {
-      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'الدخول إلى النظام'; }
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "الدخول إلى النظام"; }
     }
   }
 
   function init() {
-    if ('serviceWorker' in navigator) { navigator.serviceWorker.register('./sw.js').catch(() => {}); }
-    const isStandalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
-    const iosBox = document.getElementById('ios-install-box');
-    if (isStandalone && iosBox) iosBox.classList.add('hidden');
-    const tpBtn = document.getElementById('btn-toggle-pass');
+    try {
+      if (location.protocol === "https:" && "serviceWorker" in navigator && navigator.serviceWorker) {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      }
+    } catch {}
+    try {
+      const isStandalone = window.navigator.standalone === true || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+      const iosBox = document.getElementById("ios-install-box");
+      if (isStandalone && iosBox) iosBox.classList.add("hidden");
+    } catch {}
+    const tpBtn = document.getElementById("btn-toggle-pass");
     if (tpBtn) tpBtn.onclick = () => {
-      const pi = document.getElementById('l-pass');
-      const show = pi.type === 'password';
-      pi.type = show ? 'text' : 'password';
-      tpBtn.textContent = show ? 'إخفاء' : 'إظهار';
+      const pi = document.getElementById("l-pass");
+      const show = pi.type === "password";
+      pi.type = show ? "text" : "password";
+      tpBtn.textContent = show ? "إخفاء" : "إظهار";
     };
-    if (safeStorageGet(THEME_KEY) === 'dark') {
-      document.documentElement.setAttribute('data-theme', 'dark');
+    if (safeStorageGet(THEME_KEY) === "dark") {
+      document.documentElement.setAttribute("data-theme", "dark");
     }
 
-    document.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => {
-      const [u, p] = b.dataset.quick.split(':');
-      document.getElementById('l-user').value = u;
-      document.getElementById('l-pass').value = p;
-      performLogin(u, p);
-    });
-
-    const loginForm = document.getElementById('login-form');
+    const loginForm = document.getElementById("login-form");
     if (loginForm) {
       loginForm.onsubmit = e => {
         e.preventDefault();
-        performLogin(document.getElementById('l-user').value.trim(), document.getElementById('l-pass').value);
+        performLogin(document.getElementById("l-user").value.trim(), document.getElementById("l-pass").value);
       };
     }
 
     const doLock = () => {
       ui.user = null;
-      document.getElementById('app-shell').classList.add('hidden');
-      document.getElementById('auth-screen').classList.remove('hidden');
+      document.getElementById("app-shell").classList.add("hidden");
+      document.getElementById("auth-screen").classList.remove("hidden");
     };
-    document.getElementById('sb-lock').onclick = doLock;
-    document.getElementById('btn-lock-top').onclick = doLock;
+    const sbLock = document.getElementById("sb-lock");
+    if (sbLock) sbLock.onclick = doLock;
+    const topLock = document.getElementById("btn-lock-top");
+    if (topLock) topLock.onclick = doLock;
 
-    document.getElementById('btn-theme').onclick = () => {
-      const dark = document.documentElement.getAttribute('data-theme') === 'dark';
-      document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
-      safeStorageSet(THEME_KEY, dark ? 'light' : 'dark');
+    const btnTheme = document.getElementById("btn-theme");
+    if (btnTheme) btnTheme.onclick = () => {
+      const dark = document.documentElement.getAttribute("data-theme") === "dark";
+      document.documentElement.setAttribute("data-theme", dark ? "light" : "dark");
+      safeStorageSet(THEME_KEY, dark ? "light" : "dark");
       renderApp();
     };
 
-    const btnSet = document.getElementById('btn-settings');
-    if (btnSet) btnSet.onclick = () => switchTab('settings');
-    document.getElementById('btn-period-picker').onclick = openPeriodPickerSheet;
-    document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
-    window.addEventListener('resize', () => { clearTimeout(window.__rmR); window.__rmR = setTimeout(() => { if (ui.user) renderApp(); }, 180); });
-
-    
+    const btnSet = document.getElementById("btn-settings");
+    if (btnSet) btnSet.onclick = () => switchTab("settings");
+    const btnPP = document.getElementById("btn-period-picker");
+    if (btnPP) btnPP.onclick = openPeriodPickerSheet;
+    document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+    window.addEventListener("resize", () => { clearTimeout(window.__rmR); window.__rmR = setTimeout(() => { if (ui.user) renderApp(); }, 180); });
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
   } else {
     init();
   }

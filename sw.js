@@ -1,4 +1,4 @@
-const CACHE = 'rm-ios-pwa-v3-3-0';
+const CACHE = 'rm-ios-pwa-v3-3-1';
 const FILES = [
   './',
   './index.html',
