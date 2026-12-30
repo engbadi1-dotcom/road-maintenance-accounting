@@ -17,6 +17,7 @@
     home: 'الرئيسية والملخص الذكي',
     ledger: 'كشف العهد والمصروفات والإنتاج',
     entry: 'إدخال المصروفات (جماعي في الجدول / منفرد / إنتاج)',
+    sms: 'تفريغ رسائل SMS الذكي (المدير المالي)',
     analytics: 'المقارنات والرسوم البيانية وعرض المركز',
     more: 'التقارير والاستيراد وإدارة النظام',
     reports: 'التقارير الدورية والطباعة',
@@ -187,12 +188,25 @@
         defaultLedgerMode: 'auto',
         showSupp: true
       },
+      smsSettings: {
+        directorPhones: '',
+        scanAllOutgoing: false,
+        includeInbox: true,
+        autoScan: true,
+        autoApprove100: false,
+        lookbackDays: 30,
+        lastScanMs: 0,
+        customRules: []
+      },
+      smsQueue: [],
+      smsProcessedIds: [],
+      smsHistory: [],
       users: [
-        { id: 1, username: 'admin', name: 'مدير النظام العام', role: 'admin', passHash: "h_ffe34406", active: true, phone: '' },
-        { id: 2, username: 'accountant', name: 'المحاسب الرئيسي', role: 'accountant', passHash: "h_199568c4", active: true, phone: '' },
-        { id: 3, username: 'director', name: 'متخذ القرار (الإدارة العليا)', role: 'viewer', passHash: "h_9a3c886", active: true, phone: '' },
+        { id: 1, username: 'admin', name: 'مدير النظام العام', role: 'admin', passHash: 'h_ffe34406', active: true, phone: '' },
+        { id: 2, username: 'accountant', name: 'المحاسب الرئيسي', role: 'accountant', passHash: 'h_199568c4', active: true, phone: '' },
+        { id: 3, username: 'director', name: 'متخذ القرار (الإدارة العليا)', role: 'viewer', passHash: 'h_9a3c886', active: true, phone: '' },
       ],
-      audit: [{ time: nowStamp(), user: 'النظام', action: 'تهيئة النظام وتفريغ مصروفات الربع الرابع 2026 (ديسمبر المحدّث: المعتمد ر.ي) والإنتاج (يونيو–ديسمبر) بدقة 100%' }]
+      audit: [{ time: nowStamp(), user: 'النظام', action: 'تهيئة النظام وتفريغ مصروفات الربع الرابع 2026 (ديسمبر المحدّث: المحدّث ر.ي) والإنتاج (يونيو–ديسمبر) بدقة 100%' }]
     };
     for (const sp of SEED_PERIODS) injectSeedPeriod(fresh, sp);
     if (window.RM_SEED && window.RM_SEED.SEED_PRODUCTIONS) {
@@ -217,6 +231,22 @@
       };
       changed = true;
     }
+    if (!targetDb.smsSettings || typeof targetDb.smsSettings !== 'object') {
+      targetDb.smsSettings = {
+        directorPhones: '',
+        scanAllOutgoing: false,
+        includeInbox: true,
+        autoScan: true,
+        autoApprove100: false,
+        lookbackDays: 30,
+        lastScanMs: 0,
+        customRules: []
+      };
+      changed = true;
+    }
+    if (!Array.isArray(targetDb.smsQueue)) { targetDb.smsQueue = []; changed = true; }
+    if (!Array.isArray(targetDb.smsProcessedIds)) { targetDb.smsProcessedIds = []; changed = true; }
+    if (!Array.isArray(targetDb.smsHistory)) { targetDb.smsHistory = []; changed = true; }
     for (const cat of DEFAULT_CATEGORIES) {
       if (!targetDb.categories.some(c => c.key === cat.key)) {
         const insertAt = Math.min(cat.id - 1, targetDb.categories.length);
@@ -248,35 +278,35 @@
   }
 
   let db = null;
-  function loadLocalDb() {
-    try {
-      const raw = localStorage.getItem(STORE_KEY);
-      if (raw) { const p = JSON.parse(raw); if (p && p.centers && p.periods) return p; }
-    } catch {}
-    return null;
-  }
-  db = loadLocalDb();
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) {
+      db = JSON.parse(raw);
+      if (db && Array.isArray(db.categories) && db.categories.length) DEFAULT_CATEGORIES = db.categories;
+    }
+  } catch { db = null; }
+
   function saveDb() {
     if (!db) return;
     try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch {}
   }
 
-  const initLedgerMode = (db?.settings && db?.settings.defaultLedgerMode && db?.settings.defaultLedgerMode !== 'auto')
-    ? db?.settings.defaultLedgerMode
+  const initLedgerMode = (db.settings && db.settings.defaultLedgerMode && db.settings.defaultLedgerMode !== 'auto')
+    ? db.settings.defaultLedgerMode
     : (window.innerWidth <= 820 ? 'cards' : 'table');
 
   const ui = {
     user: null,
     tab: 'home',
     scope: 'monthly', // monthly | quarterly | semiannual | annual
-    periodId: db?.periods?.[0]?.id || 1,
-    year: db?.periods?.[0]?.year || 2026,
+    periodId: (db && db.periods && db.periods[0]?.id) || 1,
+    year: (db && db.periods && db.periods[0]?.year) || 2026,
     bucket: 4,
     ledgerMode: initLedgerMode,
     inlineEdit: false,
     search: '',
     sectionFilter: 'all',
-    showSupp: db?.settings ? db?.settings.showSupp !== false : true,
+    showSupp: db.settings ? db.settings.showSupp !== false : true,
     entryType: 'bulk', // bulk | tx | prod
     bulkPid: null,
     bulkSec: 'main_proc',
@@ -284,7 +314,7 @@
     bulkCols: 'all',
     bulkMode: 'modified',
     analyticsSub: 'compare', // compare | charts | center
-    centerViewId: db?.centers?.[0]?.id || 1,
+    centerViewId: (db && db.centers && db.centers[0]?.id) || 1,
     cmpGran: 'monthly',
     cmpMetric: 'both', // both | prod | exp
     cmpCenters: [],
@@ -1148,7 +1178,7 @@
   // ==================== NAVIGATION & SHELL ====================
   function switchTab(tab) {
     ui.tab = tab;
-    const primaryTab = ['reports', 'importer', 'sync', 'structure', 'users', 'settings'].includes(tab) ? 'more' : tab;
+    const primaryTab = ['reports', 'importer', 'sync', 'structure', 'users', 'settings', 'sms'].includes(tab) ? 'more' : tab;
     document.querySelectorAll('#desktop-nav .sb-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     document.querySelectorAll('.bottom-nav .bn-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === primaryTab));
     const btnSet = document.getElementById('btn-settings');
@@ -1219,6 +1249,7 @@
     if (ui.tab === 'home') renderHome(root, matrix, summary);
     else if (ui.tab === 'ledger') renderLedger(root, matrix);
     else if (ui.tab === 'entry') renderEntry(root);
+    else if (ui.tab === 'sms') renderSmsCenter(root);
     else if (ui.tab === 'analytics') renderAnalytics(root, matrix, summary);
     else if (ui.tab === 'more') renderMoreHub(root, matrix);
     else if (ui.tab === 'reports') renderReports(root);
@@ -1233,6 +1264,7 @@
   function renderHome(root, matrix, summary) {
     const t = matrix.totals;
     const isProdOnly = summary.isProdOnly;
+    const smsPending = (db.smsQueue || []).length;
     const allMonthsChron = [...db.periods].sort((a, b) => (a.year - b.year) || (a.month - b.month));
     const prodSummaryMonths = allMonthsChron.map(p => {
       const mPr = db.productions.filter(x => x.periodId === p.id);
@@ -1244,6 +1276,14 @@
     const totalAllMonthsProd = prodSummaryMonths.reduce((s, x) => s + x.sum, 0);
 
     root.innerHTML = `
+      ${smsPending > 0 ? `
+        <div class="sms-banner no-print">
+          <div style="font-size:13px;font-weight:800;color:var(--ink);">
+            📩 لديك <span class="num" style="color:var(--gold);">${smsPending}</span> رسالة تحويل SMS بانتظار المراجعة والاعتماد الفوري
+          </div>
+          <button type="button" class="btn btn-xs btn-gold" data-qa="sms">مراجعة واعتماد الآن</button>
+        </div>
+      ` : ''}
       <section class="hero-card">
         <div class="hero-top">
           <div>
@@ -1289,6 +1329,10 @@
 
       <!-- QUICK ACTIONS -->
       <section class="quick-actions no-print">
+        <button type="button" class="qa-btn" data-qa="sms">
+          <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg></span>
+          <span class="qa-label">رسائل SMS التلقائي ${smsPending > 0 ? `<span class="qa-badge num">${smsPending}</span>` : ''}</span>
+        </button>
         <button type="button" class="qa-btn" data-qa="entry">
           <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 3v18"/></svg></span>
           <span class="qa-label">إدخال جماعي بالجدول</span>
@@ -1308,10 +1352,6 @@
         <button type="button" class="qa-btn" data-qa="reports">
           <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg></span>
           <span class="qa-label">التقارير والطباعة</span>
-        </button>
-        <button type="button" class="qa-btn" data-qa="analytics">
-          <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10M12 20V4M6 20v-6"/></svg></span>
-          <span class="qa-label">المقارنات والرسوم</span>
         </button>
       </section>
 
@@ -2400,8 +2440,13 @@
 
   // ==================== VIEW 5: MORE HUB (MOBILE TOOLS & ADMIN) ====================
   function renderMoreHub(root, matrix) {
+    const smsPending = (db.smsQueue || []).length;
     root.innerHTML = `
       <div class="hub-grid">
+        <button type="button" class="hub-tile" data-go="sms" style="border-color:var(--gold);background:var(--gold-soft);">
+          <span class="qa-icon gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg></span>
+          <div><div class="hub-tile-title">تفريغ رسائل SMS الذكي (المدير المالي) ${smsPending > 0 ? `<span class="qa-badge num">${smsPending}</span>` : ''}</div><div class="hub-tile-sub">قراءة تلقائية لرسائل التحويل وتفريغها بالمركز والعهدة والوقت</div></div>
+        </button>
         <button type="button" class="hub-tile" data-go="settings" style="border-color:var(--emerald-900);background:var(--emerald-soft);">
           <span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
           <div><div class="hub-tile-title">إعدادات التطبيق وإدارة البيانات</div><div class="hub-tile-sub">إضافة شهر/سنة، مسح البيانات بأمان، هوية المؤسسة، والمظهر</div></div>
@@ -2978,6 +3023,580 @@
     });
   }
 
+  // ==================== VIEW 9B: SMART SMS ACCOUNTING ENGINE (v3.4.0) ====================
+  function hasNativeSms() {
+    return !!(window.AndroidBridge && typeof window.AndroidBridge.readFinanceSms === 'function');
+  }
+
+  function getSmsParseCtx() {
+    return {
+      centers: db.centers,
+      categories: db.categories,
+      periods: db.periods,
+      activePeriodId: ui.periodId || db.periods[0]?.id || 1,
+      customRules: (db.smsSettings && db.smsSettings.customRules) || []
+    };
+  }
+
+  function postSmsItemToLedger(item, autoPosted = false) {
+    if (!item || !item.centerId || !item.catKey || !(Number(item.amount) > 0)) return false;
+    const periodId = Number(item.periodId) || ui.periodId || db.periods[0]?.id || 1;
+    const centerId = Number(item.centerId);
+    const amount = Number(item.amount);
+    const center = db.centers.find(c => c.id === centerId);
+    const cat = db.categories.find(c => c.key === item.catKey);
+    const txId = db.nextId++;
+    const ref = `SMS-${String(txId).slice(-5)}`;
+    const tx = {
+      id: txId,
+      periodId,
+      centerId,
+      catKey: item.catKey,
+      amount,
+      date: item.date || today(),
+      time: item.time || nowTime(),
+      desc: (item.desc || `توثيق SMS: ${item.rawBody || ''}`).trim(),
+      ref,
+      source: 'sms',
+      smsRaw: item.rawBody || '',
+      smsAddress: item.address || '',
+      user: ui.user ? ui.user.name : 'النظام (SMS)'
+    };
+    db.transactions.unshift(tx);
+    db.smsProcessedIds = db.smsProcessedIds || [];
+    if (item.id && !db.smsProcessedIds.includes(item.id)) {
+      db.smsProcessedIds.unshift(item.id);
+      if (db.smsProcessedIds.length > 600) db.smsProcessedIds.length = 600;
+    }
+    db.smsHistory = db.smsHistory || [];
+    db.smsHistory.unshift({
+      id: item.id || ref,
+      txId,
+      ref,
+      periodId,
+      centerId,
+      centerName: center ? center.name : item.centerName,
+      catKey: item.catKey,
+      catName: cat ? cat.name : item.catName,
+      amount,
+      date: tx.date,
+      time: tx.time,
+      rawBody: item.rawBody || '',
+      desc: tx.desc,
+      direction: item.direction || '',
+      autoPosted: !!autoPosted,
+      postedAt: nowStamp()
+    });
+    if (db.smsHistory.length > 200) db.smsHistory.length = 200;
+    db.smsQueue = (db.smsQueue || []).filter(q => q.id !== item.id);
+    logAudit(`${autoPosted ? 'ترحيل SMS تلقائي' : 'اعتماد وتفريغ SMS'}: ${fmt(amount)} ر.ي → ${center ? center.name : centerId} (${cat ? cat.name : item.catKey}) [${ref}]`);
+    saveDb();
+    return true;
+  }
+
+  function enqueueParsedSmsItems(parsedList, { allowAutoApprove = false } = {}) {
+    db.smsQueue = db.smsQueue || [];
+    db.smsProcessedIds = db.smsProcessedIds || [];
+    let added = 0, autoPosted = 0, skippedDup = 0;
+    for (const p of parsedList) {
+      if (!p || !p.rawBody) continue;
+      if (db.smsProcessedIds.includes(p.id) || db.smsQueue.some(q => q.id === p.id)) {
+        skippedDup++;
+        continue;
+      }
+      if (allowAutoApprove && db.smsSettings && db.smsSettings.autoApprove100 && p.confidence >= 100 && p.amount > 0 && p.centerId && p.catExplicit && p.warnings.length === 0) {
+        if (postSmsItemToLedger(p, true)) { autoPosted++; continue; }
+      }
+      db.smsQueue.unshift(p);
+      added++;
+    }
+    if (added > 0 || autoPosted > 0) saveDb();
+    return { added, autoPosted, skippedDup };
+  }
+
+  function scanAndroidFinanceSms(silent = false) {
+    if (!hasNativeSms()) {
+      if (!silent) toast('القراءة التلقائية متاحة داخل تطبيق الأندرويد (APK) — يمكنك استخدام اللصق الذكي أدناه', 'warn');
+      return { ok: false };
+    }
+    if (!window.AndroidBridge.hasSmsPermission()) {
+      if (!silent) toast('يرجى تفعيل إذن قراءة رسائل SMS أولاً', 'warn');
+      return { ok: false, reason: 'NO_PERMISSION' };
+    }
+    const st = db.smsSettings || {};
+    const phonesCsv = st.scanAllOutgoing ? '*' : String(st.directorPhones || '').trim();
+    if (!phonesCsv) {
+      if (!silent) toast('أدخل رقم هاتف المدير المالي أولاً (أو فعّل فحص جميع الرسائل الصادرة)', 'warn');
+      return { ok: false, reason: 'NO_NUMBERS' };
+    }
+    const days = Math.max(1, Math.min(Number(st.lookbackDays || 30), 365));
+    const sinceMs = Date.now() - days * 86400000;
+    let rawRes;
+    try {
+      rawRes = JSON.parse(window.AndroidBridge.readFinanceSms(phonesCsv, sinceMs, 80, !!st.includeInbox));
+    } catch (e) {
+      if (!silent) toast('تعذر قراءة سجل SMS: ' + e.message, 'err');
+      return { ok: false };
+    }
+    if (!rawRes || !rawRes.ok) {
+      if (!silent) toast(rawRes?.error === 'NO_PERMISSION' ? 'يرجى منح إذن قراءة SMS' : ('تعذر الفحص: ' + (rawRes?.error || '')), 'warn');
+      return { ok: false };
+    }
+    db.smsSettings.lastScanMs = Date.now();
+    const parseCtx = getSmsParseCtx();
+    const financialMsgs = [];
+    for (const m of (rawRes.messages || [])) {
+      const parsed = window.RMSmsParser.parseSingleMessage({
+        smsId: m.id,
+        address: m.address,
+        body: m.body,
+        dateMs: m.dateMs,
+        type: m.type
+      }, parseCtx);
+      if (parsed && parsed.isFinancial) {
+        financialMsgs.push(parsed);
+      }
+    }
+    const res = enqueueParsedSmsItems(financialMsgs, { allowAutoApprove: true });
+    saveDb();
+    if (res.added > 0 || res.autoPosted > 0) {
+      const parts = [];
+      if (res.autoPosted > 0) parts.push(`تم ترحيل ${res.autoPosted} رسالة تلقائياً`);
+      if (res.added > 0) parts.push(`التقط ${res.added} رسالة جديدة للمراجعة`);
+      toast('📩 ' + parts.join(' • '), 'ok');
+      if (ui.user) renderApp();
+    } else if (!silent) {
+      toast(res.skippedDup > 0 ? `تم فحص الرسائل — لا توجد رسائل تحويل جديدة (${res.skippedDup} تمت معالجتها سابقاً)` : 'لم يتم العثور على رسائل تحويل جديدة للمدير المالي في هذه الفترة', 'ok');
+      if (ui.user && ui.tab === 'sms') renderApp();
+    }
+    return { ok: true, ...res };
+  }
+
+  function handleSharedSmsText(rawText) {
+    const clean = String(rawText || '').trim();
+    if (!clean || !window.RMSmsParser) return;
+    const parsed = window.RMSmsParser.parseBatchText(clean, getSmsParseCtx());
+    if (parsed.length > 0) {
+      enqueueParsedSmsItems(parsed, { allowAutoApprove: false });
+      toast(`📩 تم استلام وتحليل ${parsed.length} رسالة مشتركة — راجعها واضغط اعتماد`, 'ok');
+      if (ui.user) switchTab('sms');
+    }
+  }
+
+  function renderSmsCenter(root) {
+    const st = db.smsSettings || {};
+    const queue = db.smsQueue || [];
+    const history = db.smsHistory || [];
+    const isAndroid = hasNativeSms();
+    const hasPerm = isAndroid ? window.AndroidBridge.hasSmsPermission() : false;
+    const periodOpts = [...db.periods].sort((a, b) => (b.year - a.year) || (b.month - a.month));
+    const readyHighCnt = queue.filter(q => q.confidence >= 90 && q.amount > 0 && q.centerId && q.catKey).length;
+
+    root.innerHTML = `
+      <!-- 1. ANDROID AUTO-SMS SETTINGS CARD -->
+      <section class="card" style="border-color:var(--emerald-900);">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">📩 القراءة التلقائية لرسائل المدير المالي (SMS)</h2>
+            <div class="card-sub">يقرأ رسائل التحويل المرسلة لرقم المدير المالي فقط ويحلل المبلغ والمركز والعهدة والوقت بدقة تمنع أي خطأ</div>
+          </div>
+          <span class="badge ${hasPerm ? 'b-success' : 'b-gold'}">${isAndroid ? (hasPerm ? '✓ الإذن مفعّل' : '⚠ يحتاج إذن SMS') : 'وضع المتصفح / اللصق'}</span>
+        </div>
+        <div class="card-body">
+          <div class="sms-grid">
+            <div class="field" style="margin:0;">
+              <label>رقم هاتف المدير المالي (أو عدة أرقام مفصولة بفاصلة)</label>
+              <input id="sms-phones" class="input num" dir="ltr" style="text-align:left;" placeholder="مثال: 771234567 أو 777112233, 771234567" value="${esc(st.directorPhones || '')}" />
+            </div>
+            <div class="field" style="margin:0;">
+              <label>فترة الفحص التلقائي للرسائل السابقة</label>
+              <select id="sms-days" class="select">
+                <option value="7" ${Number(st.lookbackDays) === 7 ? 'selected' : ''}>آخر 7 أيام</option>
+                <option value="30" ${!st.lookbackDays || Number(st.lookbackDays) === 30 ? 'selected' : ''}>آخر 30 يوماً (موصى به)</option>
+                <option value="90" ${Number(st.lookbackDays) === 90 ? 'selected' : ''}>آخر 90 يوماً</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:10px;">
+            <label style="display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border);font-size:12.5px;cursor:pointer;">
+              <input type="checkbox" id="sms-auto-scan" ${st.autoScan !== false ? 'checked' : ''} />
+              <span>فحص تلقائي فور إرسال رسالة SMS أو فتح التطبيق</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border);font-size:12.5px;cursor:pointer;">
+              <input type="checkbox" id="sms-inc-inbox" ${st.includeInbox !== false ? 'checked' : ''} />
+              <span>قراءة ردود التأكيد الواردة من المدير المالي أيضاً</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border);font-size:12.5px;cursor:pointer;">
+              <input type="checkbox" id="sms-scan-all" ${st.scanAllOutgoing ? 'checked' : ''} />
+              <span>فحص كل رسائل الصادر التي تحتوي توجيه تحويل (حتى بدون تحديد رقم)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:11px;background:var(--gold-soft);border:1px solid var(--gold);font-size:12.5px;cursor:pointer;">
+              <input type="checkbox" id="sms-auto-approve" ${st.autoApprove100 ? 'checked' : ''} />
+              <span><strong>تفريغ تلقائي فوري</strong> فقط للرسائل المطابقة 100% (وإلا تُعرض للمراجعة)</span>
+            </label>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+            <button type="button" id="sms-save-cfg" class="btn btn-primary btn-sm">💾 حفظ الإعدادات</button>
+            ${isAndroid && !hasPerm ? `
+              <button type="button" id="sms-req-perm" class="btn btn-gold btn-sm">🔓 تفعيل إذن قراءة رسائل SMS</button>
+              <button type="button" id="sms-open-sys" class="btn btn-outline btn-sm">⚙ فتح أذونات التطبيق (سامسونج)</button>
+            ` : ''}
+            <button type="button" id="sms-scan-now" class="btn btn-gold btn-sm">🔄 فحص رسائل المدير المالي الآن</button>
+          </div>
+
+          ${isAndroid && !hasPerm ? `
+            <div style="margin-top:10px;padding:9px 11px;border-radius:10px;background:var(--surface-2);font-size:11.5px;color:var(--ink-2);line-height:1.7;">
+              <strong>ملاحظة لسامسونج (Android 13/14/15):</strong> إذا ظهرت رسالة «إعداد محظور» عند تفعيل إذن SMS، اضغط زر <strong>«⚙ فتح أذونات التطبيق»</strong> أعلاه ثم من النقاط الثلاث (⋮) أعلى الشاشة اختر <strong>«السماح بالإعدادات المحظورة»</strong> ثم فعّل إذن <strong>«الرسائل النصية (SMS)»</strong>.
+            </div>
+          ` : ''}
+        </div>
+      </section>
+
+      <!-- 2. ZERO-ERROR REVIEW & APPROVAL QUEUE -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">✅ صندوق المراجعة والاعتماد الذكي (${queue.length})</h2>
+            <div class="card-sub">راجع القراءة الذكية للرسالة وعدّل أي خانة إن لزم ثم اضغط اعتماد للتفريغ الفوري الموثّق</div>
+          </div>
+          ${readyHighCnt > 0 ? `<button type="button" id="sms-approve-all" class="btn btn-gold btn-sm">✓ اعتماد الكل المكتمل (${readyHighCnt})</button>` : ''}
+        </div>
+        <div class="card-body">
+          ${queue.length === 0 ? `
+            <div style="text-align:center;padding:18px 10px;color:var(--ink-3);font-size:13px;">
+              لا توجد رسائل SMS معلّقة حالياً. أرسل رسالة للمدير المالي أو جرّب التحليل الذكي أدناه.
+            </div>
+          ` : queue.map((q, idx) => {
+            const confClass = q.confidence >= 90 ? 'conf-high' : (q.confidence >= 70 ? 'conf-mid' : 'conf-low');
+            const confBadge = q.confidence >= 90 ? 'b-success' : (q.confidence >= 70 ? 'b-gold' : 'b-danger');
+            return `
+              <div class="sms-card ${confClass}" data-sms-card="${esc(q.id)}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                    <span class="badge ${confBadge} num">دقة القراءة ${q.confidence}%</span>
+                    <span class="badge b-neutral">${esc(q.direction || 'SMS')}</span>
+                    ${q.beneficiary ? `<span class="badge b-gold">مستفيد: ${esc(q.beneficiary)}</span>` : ''}
+                  </div>
+                  <span class="text-muted num" style="font-size:11px;">${esc(q.date)} • ${esc(q.time)}</span>
+                </div>
+
+                <div class="sms-quote">«${esc(q.rawBody)}»</div>
+
+                ${(q.warnings && q.warnings.length) ? `<div class="sms-warn">${q.warnings.map(w => `⚠ ${esc(w)}`).join('<br/>')}</div>` : ''}
+
+                <div class="sms-grid">
+                  <div class="field" style="margin:0;">
+                    <label>المركز / الفرع</label>
+                    <select class="select" data-sms-f="centerId">
+                      <option value="">— اختر المركز —</option>
+                      ${db.centers.map(c => `<option value="${c.id}" ${Number(q.centerId) === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="field" style="margin:0;">
+                    <label>نوع العهدة / البند</label>
+                    <select class="select" data-sms-f="catKey">
+                      ${db.categories.map(c => `<option value="${c.key}" ${q.catKey === c.key ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="field" style="margin:0;">
+                    <label>المبلغ (ر.ي)</label>
+                    <input type="number" class="input num" data-sms-f="amount" value="${Number(q.amount || 0)}" min="0" step="1" />
+                  </div>
+                  <div class="field" style="margin:0;">
+                    <label>الشهر المالي</label>
+                    <select class="select" data-sms-f="periodId">
+                      ${periodOpts.map(p => `<option value="${p.id}" ${Number(q.periodId) === p.id ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="field" style="margin:0;">
+                    <label>التاريخ</label>
+                    <input type="date" class="input num" data-sms-f="date" value="${esc(q.date || today())}" />
+                  </div>
+                  <div class="field" style="margin:0;">
+                    <label>الوقت الدقيق</label>
+                    <input type="text" class="input num" data-sms-f="time" value="${esc(q.time || nowTime())}" dir="ltr" />
+                  </div>
+                </div>
+
+                <div class="field" style="margin:8px 0 10px;">
+                  <label>تفاصيل التوثيق والبيان (يُحفظ في كشف المركز وسجل التدقيق)</label>
+                  <input type="text" class="input" data-sms-f="desc" value="${esc(q.desc || '')}" />
+                </div>
+
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-primary btn-sm" data-sms-approve="${esc(q.id)}">✓ اعتماد وتفريغ في الحساب</button>
+                  <button type="button" class="btn btn-outline btn-sm" data-sms-reject="${esc(q.id)}">✕ تجاهل وحذف</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </section>
+
+      <!-- 3. PASTE / TEST / WHATSAPP SMART ANALYZER -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">🔍 التحليل الذكي الفوري (لصق رسالة SMS أو واتساب)</h2>
+            <div class="card-sub">الصق رسالة واحدة أو عدة رسائل (كل سطر رسالة) ليتم تحليلها وتفريغها بدقة 100%</div>
+          </div>
+          <button type="button" id="sms-load-demo" class="btn btn-outline btn-xs">✨ تجربة الأمثلة الـ 4</button>
+        </div>
+        <div class="card-body">
+          <textarea id="sms-paste-input" class="input" rows="4" placeholder="مثال: حول اثنين مليون و ٥٠٠ الف ل صنعاء مقابل صيانة معدات."></textarea>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+            <button type="button" id="sms-parse-paste" class="btn btn-primary btn-sm">🔍 تحليل وإضافة لصندوق المراجعة</button>
+            <button type="button" id="sms-clear-paste" class="btn btn-outline btn-sm">مسح النص</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. COMPOSE & SEND SMS DIRECTIVE TO FINANCIAL DIRECTOR + RECORD INSTANTLY -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">📤 إصدار رسالة تحويل للمدير المالي وتوثيقها مباشرة</h2>
+            <div class="card-sub">يفتح تطبيق الرسائل بالنص الجاهز لرقم المدير المالي ويسجّل القيد موثّقاً في نفس اللحظة</div>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="sms-grid">
+            <div class="field" style="margin:0;">
+              <label>المركز / الفرع</label>
+              <select id="smsc-center" class="select">
+                ${db.centers.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field" style="margin:0;">
+              <label>نوع العهدة / البند</label>
+              <select id="smsc-cat" class="select">
+                ${db.categories.map(c => `<option value="${c.key}">${esc(c.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field" style="margin:0;">
+              <label>المبلغ (ر.ي)</label>
+              <input id="smsc-amt" type="number" class="input num" placeholder="1000000" min="1" />
+            </div>
+            <div class="field" style="margin:0;">
+              <label>المستفيد / البيان الإضافي (اختياري)</label>
+              <input id="smsc-note" type="text" class="input" placeholder="مثال: سلفة على مستحقات محمد أحمد / قيمة حديد" />
+            </div>
+          </div>
+          <div id="smsc-preview" class="sms-quote" style="margin-top:10px;font-size:12.5px;"></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="smsc-send-save" class="btn btn-gold btn-sm">📤 إرسال SMS للمدير المالي + تفريغ القيد فوراً</button>
+            <button type="button" id="smsc-send-only" class="btn btn-outline btn-sm">✉ فتح الرسالة في SMS فقط</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. POSTED SMS AUDIT HISTORY WITH UNDO -->
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">📜 سجل رسائل SMS المُرحَّلة والموثّقة (${history.length})</h2>
+        </div>
+        <div class="card-body">
+          ${history.length === 0 ? `<div class="text-muted" style="font-size:12.5px;">لم يتم ترحيل أي رسائل SMS بعد.</div>` : history.slice(0, 30).map(h => `
+            <div style="padding:10px 12px;border-radius:12px;border:1px solid var(--border);background:var(--surface-2);margin-bottom:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <div>
+                  <strong style="font-size:13px;">${esc(h.centerName)}</strong>
+                  <span class="badge b-neutral" style="margin-right:4px;">${esc(h.catName)}</span>
+                  <span class="badge b-success num">${fmt(h.amount)} ر.ي</span>
+                  ${h.autoPosted ? `<span class="badge b-gold">تلقائي</span>` : ''}
+                </div>
+                <span class="text-muted num" style="font-size:11px;">${esc(h.ref)} • ${esc(h.date)} ${esc(h.time)}</span>
+              </div>
+              <div style="font-size:12px;color:var(--ink-2);margin-top:5px;">«${esc(h.rawBody || h.desc)}»</div>
+              <div style="margin-top:7px;">
+                <button type="button" class="btn btn-outline btn-xs" data-sms-undo="${h.txId}">↺ تراجع وإلغاء هذا القيد</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </section>
+    `;
+
+    // Bind Settings Controls
+    const saveSmsCfg = () => {
+      db.smsSettings = {
+        ...(db.smsSettings || {}),
+        directorPhones: document.getElementById('sms-phones').value.trim(),
+        lookbackDays: Number(document.getElementById('sms-days').value || 30),
+        autoScan: document.getElementById('sms-auto-scan').checked,
+        includeInbox: document.getElementById('sms-inc-inbox').checked,
+        scanAllOutgoing: document.getElementById('sms-scan-all').checked,
+        autoApprove100: document.getElementById('sms-auto-approve').checked
+      };
+      saveDb();
+    };
+    document.getElementById('sms-save-cfg').onclick = () => { saveSmsCfg(); toast('✓ تم حفظ إعدادات رسائل المدير المالي', 'ok'); };
+    const reqPermBtn = document.getElementById('sms-req-perm');
+    if (reqPermBtn) reqPermBtn.onclick = () => { saveSmsCfg(); window.AndroidBridge.requestSmsPermission(); };
+    const openSysBtn = document.getElementById('sms-open-sys');
+    if (openSysBtn) openSysBtn.onclick = () => { window.AndroidBridge.openAppSettings(); };
+    document.getElementById('sms-scan-now').onclick = () => { saveSmsCfg(); scanAndroidFinanceSms(false); };
+
+    // Read updated card inputs cleanly
+    const readCardFields = (cardEl, orig) => ({
+      ...orig,
+      centerId: Number(cardEl.querySelector('[data-sms-f="centerId"]').value || 0),
+      catKey: cardEl.querySelector('[data-sms-f="catKey"]').value,
+      amount: Number(cardEl.querySelector('[data-sms-f="amount"]').value || 0),
+      periodId: Number(cardEl.querySelector('[data-sms-f="periodId"]').value || ui.periodId),
+      date: cardEl.querySelector('[data-sms-f="date"]').value || today(),
+      time: cardEl.querySelector('[data-sms-f="time"]').value || nowTime(),
+      desc: cardEl.querySelector('[data-sms-f="desc"]').value.trim()
+    });
+
+    root.querySelectorAll('[data-sms-approve]').forEach(btn => {
+      btn.onclick = () => {
+        if (!can('write')) return toast('ليست لديك صلاحية الإدخال', 'err');
+        const id = btn.dataset.smsApprove;
+        const orig = (db.smsQueue || []).find(q => q.id === id);
+        const cardEl = root.querySelector(`[data-sms-card="${CSS.escape(id)}"]`);
+        if (!orig || !cardEl) return;
+        const updated = readCardFields(cardEl, orig);
+        if (!updated.centerId) return toast('يرجى اختيار المركز أو الفرع أولاً', 'err');
+        if (!(updated.amount > 0)) return toast('يرجى إدخال مبلغ صحيح أكبر من صفر', 'err');
+        if (postSmsItemToLedger(updated, false)) {
+          const cName = db.centers.find(c => c.id === updated.centerId)?.name || '';
+          toast(`✓ تم تفريغ ${fmt(updated.amount)} ر.ي في حساب ${cName} وتوثيقه بنجاح`, 'ok');
+          renderApp();
+        }
+      };
+    });
+
+    root.querySelectorAll('[data-sms-reject]').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.dataset.smsReject;
+        db.smsQueue = (db.smsQueue || []).filter(q => q.id !== id);
+        db.smsProcessedIds = db.smsProcessedIds || [];
+        if (!db.smsProcessedIds.includes(id)) db.smsProcessedIds.unshift(id);
+        saveDb();
+        toast('تم تجاهل الرسالة ولن تظهر مجدداً', 'ok');
+        renderApp();
+      };
+    });
+
+    const approveAllBtn = document.getElementById('sms-approve-all');
+    if (approveAllBtn) {
+      approveAllBtn.onclick = () => {
+        if (!can('write')) return toast('ليست لديك صلاحية الإدخال', 'err');
+        const targets = (db.smsQueue || []).filter(q => q.confidence >= 90 && q.amount > 0 && q.centerId && q.catKey);
+        let cnt = 0, sum = 0;
+        for (const orig of targets) {
+          const cardEl = root.querySelector(`[data-sms-card="${CSS.escape(orig.id)}"]`);
+          const updated = cardEl ? readCardFields(cardEl, orig) : orig;
+          if (postSmsItemToLedger(updated, false)) { cnt++; sum += Number(updated.amount || 0); }
+        }
+        toast(`✓ تم اعتماد وتفريغ ${cnt} رسالة بإجمالي ${fmt(sum)} ر.ي`, 'ok');
+        renderApp();
+      };
+    }
+
+    // Paste & Demo Test
+    document.getElementById('sms-load-demo').onclick = () => {
+      document.getElementById('sms-paste-input').value = [
+        'حول مليون ل صيانة عمران عهدة عمل.',
+        'حول اثنين مليون و ٥٠٠ الف ل صنعاء مقابل صيانة معدات.',
+        'حول ٢٠٠ الف ل مجمد احمد وقيدها علد صيانة صعدة سلفة على مستحقاتة.',
+        'حول ٨٠٠ الف قيمة حديد لصيانة يريم.'
+      ].join('\n');
+      toast('تم إدراج الأمثلة الـ 4 — اضغط «تحليل وإضافة لصندوق المراجعة»', 'ok');
+    };
+    document.getElementById('sms-clear-paste').onclick = () => { document.getElementById('sms-paste-input').value = ''; };
+    document.getElementById('sms-parse-paste').onclick = () => {
+      const txt = document.getElementById('sms-paste-input').value.trim();
+      if (!txt) return toast('الصق نص الرسالة أولاً', 'warn');
+      if (!window.RMSmsParser) return toast('محرك تحليل الرسائل غير محمّل', 'err');
+      const parsed = window.RMSmsParser.parseBatchText(txt, getSmsParseCtx());
+      // Allow re-testing pasted lines by giving fresh manual IDs if already processed
+      const nowBase = Date.now();
+      parsed.forEach((p, i) => {
+        if ((db.smsProcessedIds || []).includes(p.id) || (db.smsQueue || []).some(q => q.id === p.id)) {
+          p.id = p.id + '_' + (nowBase + i).toString(36);
+        }
+      });
+      const res = enqueueParsedSmsItems(parsed, { allowAutoApprove: false });
+      document.getElementById('sms-paste-input').value = '';
+      toast(`✓ تم تحليل ${res.added} رسالة بدقة — راجعها في الصندوق أعلاه واضغط اعتماد`, 'ok');
+      renderApp();
+    };
+
+    // Compose SMS directive live preview
+    const buildComposeText = () => {
+      const cId = Number(document.getElementById('smsc-center').value || 0);
+      const catKey = document.getElementById('smsc-cat').value;
+      const amt = Number(document.getElementById('smsc-amt').value || 0);
+      const note = document.getElementById('smsc-note').value.trim();
+      const cName = db.centers.find(c => c.id === cId)?.name || '';
+      const catName = db.categories.find(c => c.key === catKey)?.name || '';
+      const amtTxt = amt > 0 ? `${fmt(amt)} ريال` : '[المبلغ]';
+      return `حول ${amtTxt} ل ${cName} — ${catName}${note ? ' (' + note + ')' : ''}.`;
+    };
+    const refreshPreview = () => { document.getElementById('smsc-preview').textContent = 'معاينة الرسالة: ' + buildComposeText(); };
+    ['smsc-center', 'smsc-cat', 'smsc-amt', 'smsc-note'].forEach(id => {
+      document.getElementById(id).addEventListener('input', refreshPreview);
+      document.getElementById(id).addEventListener('change', refreshPreview);
+    });
+    refreshPreview();
+
+    const openNativeSmsComposer = (body) => {
+      const firstPhone = String((db.smsSettings && db.smsSettings.directorPhones) || '').split(/[,،;\n]+/)[0]?.trim() || '';
+      if (window.AndroidBridge && typeof window.AndroidBridge.composeSms === 'function') {
+        window.AndroidBridge.composeSms(firstPhone, body);
+      } else {
+        window.location.href = `sms:${encodeURIComponent(firstPhone)}?body=${encodeURIComponent(body)}`;
+      }
+    };
+    document.getElementById('smsc-send-only').onclick = () => openNativeSmsComposer(buildComposeText());
+    document.getElementById('smsc-send-save').onclick = () => {
+      if (!can('write')) return toast('ليست لديك صلاحية الإدخال', 'err');
+      const amt = Number(document.getElementById('smsc-amt').value || 0);
+      const centerId = Number(document.getElementById('smsc-center').value || 0);
+      const catKey = document.getElementById('smsc-cat').value;
+      if (!(amt > 0) || !centerId) return toast('أدخل المبلغ والمركز أولاً', 'err');
+      const body = buildComposeText();
+      const item = {
+        id: 'cmp_' + Date.now().toString(36),
+        rawBody: body,
+        address: String((db.smsSettings && db.smsSettings.directorPhones) || '').split(/[,،;\n]+/)[0]?.trim() || '',
+        direction: 'صادرة من التطبيق للمدير المالي',
+        amount: amt,
+        centerId,
+        centerName: db.centers.find(c => c.id === centerId)?.name || '',
+        catKey,
+        catName: db.categories.find(c => c.key === catKey)?.name || '',
+        periodId: ui.periodId || db.periods[0]?.id || 1,
+        date: today(),
+        time: nowTime(),
+        desc: `توجيه SMS مباشر — ${body}`
+      };
+      postSmsItemToLedger(item, false);
+      toast('✓ تم توثيق القيد في الحساب وجارٍ فتح تطبيق SMS للإرسال', 'ok');
+      openNativeSmsComposer(body);
+      renderApp();
+    };
+
+    // Undo posted SMS transaction
+    root.querySelectorAll('[data-sms-undo]').forEach(btn => {
+      btn.onclick = () => {
+        if (!can('delete')) return toast('ليست لديك صلاحية الحذف والتراجع', 'err');
+        const txId = Number(btn.dataset.smsUndo);
+        const h = (db.smsHistory || []).find(x => x.txId === txId);
+        db.transactions = db.transactions.filter(t => t.id !== txId);
+        db.smsHistory = (db.smsHistory || []).filter(x => x.txId !== txId);
+        if (h) logAudit(`تراجع وإلغاء قيد SMS (${h.ref}): ${fmt(h.amount)} ر.ي — ${h.centerName}`);
+        saveDb();
+        toast('↺ تم التراجع وإلغاء القيد من حساب المركز بنجاح', 'ok');
+        renderApp();
+      };
+    });
+  }
+
   // ==================== VIEW 10: APP SETTINGS & SAFE DATA MANAGEMENT ====================
   function renderSettings(root) {
     const st = db.settings || { orgName: 'المؤسسة العامة للطرق والجسور', deptName: 'الإدارة العامة لصيانة الطرق', currency: 'ر.ي', dieselPrice: 475, defaultLedgerMode: 'auto', showSupp: true };
@@ -3135,7 +3754,7 @@
         <section class="card">
           <div class="card-head">
             <h2 class="card-title">المظهر والنسخ الاحتياطي ومعلومات التطبيق</h2>
-            <span class="badge b-success num">v3.3.1</span>
+            <span class="badge b-success num">v3.4.0</span>
           </div>
           <div class="card-body">
             <div class="flex-between" style="padding:10px 12px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border);margin-bottom:10px;">
@@ -3157,7 +3776,7 @@
               <button type="button" class="btn" data-st-go="users" style="width:100%;">المستخدمون والصلاحيات وسجل التدقيق</button>
             </div>
             <div class="text-muted" style="font-size:11px;margin-top:12px;text-align:center;">
-              حسابات مراكز الصيانة — الإصدار <strong>v3.3.1</strong> • يعمل محلياً 100% بدون إنترنت
+              حسابات مراكز الصيانة — الإصدار <strong>v3.4.0</strong> • يعمل محلياً 100% بدون إنترنت
             </div>
           </div>
         </section>
@@ -3359,46 +3978,61 @@
   }
 
   function ensureDbSchema(targetDb) {
-    if (!targetDb) return;
+    if (!targetDb || typeof targetDb !== 'object') return;
     if (!Array.isArray(targetDb.productions)) targetDb.productions = [];
     if (!Array.isArray(targetDb.appliedPeriodRevs)) targetDb.appliedPeriodRevs = [];
     if (!Array.isArray(targetDb.deletedPeriodKeys)) targetDb.deletedPeriodKeys = [];
-    if (!targetDb.settings || typeof targetDb.settings !== "object") {
+    if (!targetDb.settings || typeof targetDb.settings !== 'object') {
       targetDb.settings = {
-        orgName: "المؤسسة العامة للطرق والجسور",
-        deptName: "الإدارة العامة لصيانة الطرق",
-        currency: "ر.ي",
+        orgName: 'المؤسسة العامة للطرق والجسور',
+        deptName: 'الإدارة العامة لصيانة الطرق',
+        currency: 'ر.ي',
         dieselPrice: 475,
-        defaultLedgerMode: "auto",
+        defaultLedgerMode: 'auto',
         showSupp: true
       };
     }
+    if (!targetDb.smsSettings || typeof targetDb.smsSettings !== 'object') {
+      targetDb.smsSettings = {
+        directorPhones: '',
+        scanAllOutgoing: false,
+        includeInbox: true,
+        autoScan: true,
+        autoApprove100: false,
+        lookbackDays: 30,
+        lastScanMs: 0,
+        customRules: []
+      };
+    }
+    if (!Array.isArray(targetDb.smsQueue)) targetDb.smsQueue = [];
+    if (!Array.isArray(targetDb.smsProcessedIds)) targetDb.smsProcessedIds = [];
+    if (!Array.isArray(targetDb.smsHistory)) targetDb.smsHistory = [];
   }
 
   async function performLogin(rawUname, rawPass) {
-    const uname = String(rawUname || "").trim().toLowerCase();
-    const pass = String(rawPass || "").trim()
+    const uname = String(rawUname || '').trim().toLowerCase();
+    const pass = String(rawPass || '').trim()
       .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
       .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0));
-    const err = document.getElementById("l-err");
-    const submitBtn = document.querySelector("#login-form button[type=\"submit\"]");
-    if (err) err.classList.add("hidden");
-    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "جارٍ فك التشفير والتحقق..."; }
+    const err = document.getElementById('l-err');
+    const submitBtn = document.querySelector('#login-form button[type="submit"]');
+    if (err) err.classList.add('hidden');
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'جارٍ فك التشفير والتحقق...'; }
     try {
       const needsUpgrade = !db || (!db.userWiped && (
         !db.appliedProdBatches ||
-        !db.appliedProdBatches.includes("prod_2026_12_2026-12-24_r2") ||
-        !db.appliedProdBatches.includes("prod_2026_06_2026-06-30_r2") ||
+        !db.appliedProdBatches.includes('prod_2026_12_2026-12-24_r2') ||
+        !db.appliedProdBatches.includes('prod_2026_06_2026-06-30_r2') ||
         !db.appliedPeriodRevs ||
-        !db.appliedPeriodRevs.includes("period_2026_12_r3")
+        !db.appliedPeriodRevs.includes('period_2026_12_r3')
       ));
       if (!db || !db.periods || db.periods.length < 7 || needsUpgrade) {
-        const hasNative = !!(window.AndroidBridge && typeof window.AndroidBridge.unlockVault === "function");
+        const hasNative = !!(window.AndroidBridge && typeof window.AndroidBridge.unlockVault === 'function');
         if (!hasNative && (!window.crypto || !window.crypto.subtle)) {
-          throw new Error("يرجى فتح التطبيق عبر اتصال آمن (HTTPS)");
+          throw new Error('يرجى فتح التطبيق عبر اتصال آمن (HTTPS)');
         }
         const unlocked = await window.RMVaultUnlock(uname, pass);
-        if (!unlocked) throw new Error("اسم المستخدم أو كلمة المرور غير صحيحة");
+        if (!unlocked) throw new Error('اسم المستخدم أو كلمة المرور غير صحيحة');
         window.RM_SEED = unlocked;
         DEFAULT_CATEGORIES = unlocked.DEFAULT_CATEGORIES;
         SEED_PERIODS = unlocked.SEED_PERIODS;
@@ -3412,80 +4046,104 @@
         ensureDbSchema(db);
       }
       const found = db.users.find(u => u.username === uname && u.active && u.passHash === simpleHash(pass));
-      if (!found) throw new Error("اسم المستخدم أو كلمة المرور غير صحيحة");
+      if (!found) throw new Error('اسم المستخدم أو كلمة المرور غير صحيحة');
       ui.user = found;
-      logAudit("تسجيل دخول آمن: " + found.name);
+      logAudit('تسجيل دخول آمن: ' + found.name);
       saveDb();
-      document.getElementById("auth-screen").classList.add("hidden");
-      document.getElementById("app-shell").classList.remove("hidden");
-      switchTab("home");
+      document.getElementById('auth-screen').classList.add('hidden');
+      document.getElementById('app-shell').classList.remove('hidden');
+      switchTab('home');
+      try {
+        if (window.AndroidBridge && typeof window.AndroidBridge.consumeSharedText === 'function') {
+          const shared = window.AndroidBridge.consumeSharedText();
+          if (shared) handleSharedSmsText(shared);
+        }
+        if (hasNativeSms() && window.AndroidBridge.hasSmsPermission() && db.smsSettings && db.smsSettings.autoScan !== false) {
+          setTimeout(() => scanAndroidFinanceSms(true), 400);
+        }
+      } catch {}
       return true;
     } catch (e) {
-      if (err) { err.textContent = e.message || "اسم المستخدم أو كلمة المرور غير صحيحة"; err.classList.remove("hidden"); }
+      if (err) { err.textContent = e.message || 'اسم المستخدم أو كلمة المرور غير صحيحة'; err.classList.remove('hidden'); }
       return false;
     } finally {
-      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "الدخول إلى النظام"; }
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'الدخول إلى النظام'; }
     }
   }
 
   function init() {
+    window.__rmOnSmsChange = () => {
+      try {
+        if (ui.user && db && db.smsSettings && db.smsSettings.autoScan !== false) {
+          scanAndroidFinanceSms(true);
+        }
+      } catch {}
+    };
+    window.__rmOnSmsPermission = (granted) => {
+      try {
+        toast(granted ? '✓ تم تفعيل إذن قراءة رسائل المدير المالي بنجاح' : 'لم يتم منح إذن SMS — يمكنك استخدام المشاركة أو اللصق الذكي', granted ? 'ok' : 'warn');
+        if (granted && ui.user) scanAndroidFinanceSms(false);
+        else if (ui.user && ui.tab === 'sms') renderApp();
+      } catch {}
+    };
+    window.__rmOnSharedText = (txt) => {
+      try {
+        if (ui.user) handleSharedSmsText(txt);
+      } catch {}
+    };
     try {
-      if (location.protocol === "https:" && "serviceWorker" in navigator && navigator.serviceWorker) {
-        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      if (location.protocol === 'https:' && 'serviceWorker' in navigator && navigator.serviceWorker) {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
       }
     } catch {}
     try {
-      const isStandalone = window.navigator.standalone === true || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
-      const iosBox = document.getElementById("ios-install-box");
-      if (isStandalone && iosBox) iosBox.classList.add("hidden");
+      const isStandalone = window.navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+      const iosBox = document.getElementById('ios-install-box');
+      if (isStandalone && iosBox) iosBox.classList.add('hidden');
     } catch {}
-    const tpBtn = document.getElementById("btn-toggle-pass");
+    const tpBtn = document.getElementById('btn-toggle-pass');
     if (tpBtn) tpBtn.onclick = () => {
-      const pi = document.getElementById("l-pass");
-      const show = pi.type === "password";
-      pi.type = show ? "text" : "password";
-      tpBtn.textContent = show ? "إخفاء" : "إظهار";
+      const pi = document.getElementById('l-pass');
+      const show = pi.type === 'password';
+      pi.type = show ? 'text' : 'password';
+      tpBtn.textContent = show ? 'إخفاء' : 'إظهار';
     };
-    if (safeStorageGet(THEME_KEY) === "dark") {
-      document.documentElement.setAttribute("data-theme", "dark");
+    if (safeStorageGet(THEME_KEY) === 'dark') {
+      document.documentElement.setAttribute('data-theme', 'dark');
     }
-
-    const loginForm = document.getElementById("login-form");
+    const loginForm = document.getElementById('login-form');
     if (loginForm) {
       loginForm.onsubmit = e => {
         e.preventDefault();
-        performLogin(document.getElementById("l-user").value.trim(), document.getElementById("l-pass").value);
+        performLogin(document.getElementById('l-user').value.trim(), document.getElementById('l-pass').value);
       };
     }
-
     const doLock = () => {
       ui.user = null;
-      document.getElementById("app-shell").classList.add("hidden");
-      document.getElementById("auth-screen").classList.remove("hidden");
+      document.getElementById('app-shell').classList.add('hidden');
+      document.getElementById('auth-screen').classList.remove('hidden');
     };
-    const sbLock = document.getElementById("sb-lock");
+    const sbLock = document.getElementById('sb-lock');
     if (sbLock) sbLock.onclick = doLock;
-    const topLock = document.getElementById("btn-lock-top");
+    const topLock = document.getElementById('btn-lock-top');
     if (topLock) topLock.onclick = doLock;
-
-    const btnTheme = document.getElementById("btn-theme");
+    const btnTheme = document.getElementById('btn-theme');
     if (btnTheme) btnTheme.onclick = () => {
-      const dark = document.documentElement.getAttribute("data-theme") === "dark";
-      document.documentElement.setAttribute("data-theme", dark ? "light" : "dark");
-      safeStorageSet(THEME_KEY, dark ? "light" : "dark");
+      const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+      document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
+      safeStorageSet(THEME_KEY, dark ? 'light' : 'dark');
       renderApp();
     };
-
-    const btnSet = document.getElementById("btn-settings");
-    if (btnSet) btnSet.onclick = () => switchTab("settings");
-    const btnPP = document.getElementById("btn-period-picker");
+    const btnSet = document.getElementById('btn-settings');
+    if (btnSet) btnSet.onclick = () => switchTab('settings');
+    const btnPP = document.getElementById('btn-period-picker');
     if (btnPP) btnPP.onclick = openPeriodPickerSheet;
-    document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => switchTab(b.dataset.tab));
-    window.addEventListener("resize", () => { clearTimeout(window.__rmR); window.__rmR = setTimeout(() => { if (ui.user) renderApp(); }, 180); });
+    document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+    window.addEventListener('resize', () => { clearTimeout(window.__rmR); window.__rmR = setTimeout(() => { if (ui.user) renderApp(); }, 180); });
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", init);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
   } else {
     init();
   }

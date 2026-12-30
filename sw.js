@@ -1,4 +1,4 @@
-const CACHE = 'rm-ios-pwa-v3-3-1';
+const CACHE = 'rm-ios-pwa-v3-4-0';
 const FILES = [
   './',
   './index.html',
@@ -6,6 +6,7 @@ const FILES = [
   './vault.js',
   './charts.js',
   './importer.js',
+  './sms-parser.js',
   './app.js',
   './manifest.webmanifest',
   './apple-touch-icon.png',
